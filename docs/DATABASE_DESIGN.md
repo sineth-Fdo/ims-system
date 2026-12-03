@@ -1,0 +1,271 @@
+# Database Design
+
+PostgreSQL (Supabase), managed by Prisma migrations. Prisma models use PascalCase and the tables are mapped to snake_case (`@@map`). All primary keys are UUIDs (`gen_random_uuid()`) unless noted.
+
+## 1. Conventions
+
+| Concern | Rule |
+|---|---|
+| Primary keys | `uuid` everywhere. `AuditLog` uses `bigint identity` because it is high-volume and ordered |
+| Money | `numeric(14,2)`. Unit cost and average cost use `numeric(14,4)`. No float or real types anywhere |
+| Quantity | `numeric(12,3)`, with fractional input controlled per product |
+| Timestamps | `timestamptz`. `createdAt default now()`, and `updatedAt` on mutable tables |
+| Soft delete | Master data uses `isActive` / `archivedAt`. Documents use a status (`CANCELLED`, `VOIDED`). Ledgers are **never** updated or deleted (enforced by trigger) |
+| Who did it | `createdById` / `…ById` FKs to `UserProfile` on every business record |
+| Human-readable numbers | `INV-2026-000123`, `PO-…`, `GRN-…`, `RCP-…`, `SR-…`, `PR-…`, `ADJ-…`, allocated from `DocumentSequence` |
+| Search | The `pg_trgm` extension, with GIN trigram indexes on product name, SKU, part numbers, customer name and phone |
+| RLS | Enabled on every table with **no policies**, which blocks the Supabase Data API. Prisma's role bypasses RLS |
+| Uniqueness with nullable columns | Postgres 15 `NULLS NOT DISTINCT` or partial unique indexes, written in migration SQL where Prisma can't express them |
+
+## 2. Entity overview
+
+```mermaid
+erDiagram
+  Role ||--o{ RolePermission : grants
+  Permission ||--o{ RolePermission : ""
+  Role ||--o{ UserProfile : has
+  Branch ||--o{ InventoryLocation : contains
+
+  Category ||--o{ Category : parent
+  Category ||--o{ Product : classifies
+  Brand ||--o{ Product : makes
+  Product ||--o{ ProductImage : has
+  Product ||--o{ ProductPartNumber : "OEM/alt numbers"
+  VehicleMake ||--o{ VehicleModel : ""
+  VehicleModel ||--o{ Vehicle : "variants"
+  VehicleEngine ||--o{ Vehicle : powers
+  Product ||--o{ VehicleCompatibility : fits
+  Vehicle ||--o{ VehicleCompatibility : ""
+
+  Product ||--o{ InventoryLevel : "stock per location"
+  InventoryLocation ||--o{ InventoryLevel : ""
+  Product ||--o{ StockTransaction : ledger
+  StockAdjustment ||--o{ StockAdjustmentItem : ""
+
+  Supplier ||--o{ Purchase : ""
+  Purchase ||--o{ PurchaseItem : ""
+  Purchase ||--o{ PurchaseCharge : ""
+  Supplier ||--o{ SupplierPayment : ""
+  SupplierPayment ||--o{ SupplierPaymentAllocation : ""
+  Purchase ||--o{ SupplierPaymentAllocation : ""
+  Purchase ||--o{ PurchaseReturn : ""
+  PurchaseReturn ||--o{ PurchaseReturnItem : ""
+  Supplier ||--o{ SupplierLedgerEntry : ""
+
+  Customer ||--o{ Sale : ""
+  Sale ||--o{ SaleItem : ""
+  Sale ||--o{ SalePayment : ""
+  PaymentMethod ||--o{ SalePayment : ""
+  Customer ||--o{ CustomerPayment : ""
+  CustomerPayment ||--o{ CustomerPaymentAllocation : ""
+  Sale ||--o{ CustomerPaymentAllocation : ""
+  Sale ||--o{ SalesReturn : ""
+  SalesReturn ||--o{ SalesReturnItem : ""
+  Customer ||--o{ CustomerLedgerEntry : ""
+```
+
+## 3. Tables
+
+### 3.1 Identity & access
+**UserProfile.** `id` (= `auth.users.id`, no default), `fullName`, `email` (unique), `phone?`, `roleId` → Role, `isActive`, `lastLoginAt?`, `createdById?`, timestamps.
+Auth credentials stay in Supabase's `auth` schema. We never copy passwords.
+
+**Role.** `key` (unique: `owner`, `manager`, `cashier`, `stock_manager`), `name`, `description`, `isSystem`.
+**Permission.** `key` (unique, e.g. `sales.create`), `module`, `description`.
+**RolePermission.** PK (`roleId`, `permissionId`).
+
+### 3.2 Organization (multi-branch ready)
+**Branch.** `code` (unique), `name`, `address`, `phone`, `isDefault`, `isActive`.
+**InventoryLocation.** `branchId`, `code`, `name`, `type` enum `SELLABLE | DAMAGED | WAREHOUSE`, `isDefault`, `isActive`; unique(`branchId`, `code`).
+
+v1 seeds **Main Shop** with two locations: `MAIN` (SELLABLE, default) and `DAMAGED` (quarantine).
+*Decision:* "Warehouse" is a location type rather than a separate table. A location is anywhere stock can sit. A branch groups locations and owns documents (sales and purchases carry `branchId` + `locationId`).
+
+### 3.3 Catalog
+**Category.** `parentId?` (self-FK), `name`, `slug` (unique), `description?`, `sortOrder`, `isActive`; unique(`parentId`, `name`) NULLS NOT DISTINCT. The UI supports two levels (category → subcategory). A product links to one category node, normally a subcategory.
+
+**Brand.** `name` (unique, case-insensitive via a `lower(name)` index), `isActive`.
+
+**Product.**
+
+| Column | Type | Notes |
+|---|---|---|
+| sku | text, **unique** | Shop's own code, normalized to uppercase |
+| barcode | text?, unique | Reserved for the future barcode feature |
+| name, description | text | |
+| categoryId, brandId | FK? | |
+| manufacturerPartNumber | text? | As printed on the part |
+| mpnNormalized | text? | Uppercase, with spaces, dashes and dots removed, for matching |
+| unit | text | `pcs`, `set`, `L`, `m`… |
+| allowFractionalQty | bool | Default false |
+| sellingPrice | numeric(14,2) | Current list price. Sales snapshot it |
+| purchasePrice | numeric(14,2) | **Reference/last purchase price only.** Never used for profit (see §7) |
+| reorderLevel | numeric(12,3) | Low-stock threshold. Default comes from settings |
+| taxRateId | FK? | |
+| status | enum `ACTIVE | INACTIVE` | |
+| archivedAt | timestamptz? | |
+
+There is **no stock column on Product.** Stock lives in `InventoryLevel` and is changed only by inventory transactions.
+Duplicate part numbers: unique(`brandId`, `mpnNormalized`) where both are non-null. The same OEM number from two different brands is legitimate (genuine vs aftermarket). The same number twice for one brand is a duplicate. The UI warns on any MPN match across brands before saving.
+
+**ProductPartNumber.** `productId`, `partNumber`, `normalized`, `type` enum `OEM | ALTERNATE | SUPERSEDED`, `source?` (e.g. "Toyota"); index on `normalized`.
+*Why:* spare parts staff search by OEM number (e.g. 90915-YZZE1), and this table lets one search find every aftermarket equivalent. Searching by part number checks both `mpnNormalized` and this table.
+
+**ProductImage.** `productId`, `storagePath` (unique), `mimeType`, `sizeBytes`, `width?`, `height?`, `altText?`, `sortOrder`, `isPrimary` (at most one per product, enforced by a partial unique index), `uploadedById`, `createdAt`.
+
+### 3.4 Vehicle compatibility
+**VehicleMake.** `name` unique. **VehicleModel.** `makeId`, `name`; unique(`makeId`, `name`).
+**VehicleEngine.** `code` (e.g. `1NZ-FE`), `capacityCc?`, `fuelType?` enum `PETROL | DIESEL | HYBRID | ELECTRIC | LPG | OTHER`; unique(`code`). Engines are shared across models: the 1NZ-FE is in the Axio, Vitz and Premio.
+**Vehicle** (a concrete variant). `modelId`, `generation?`, `chassisCode?` (e.g. `NZE161`, common in Sri Lanka for Japanese imports), `yearFrom`, `yearTo?` (null = still produced), `engineId?`, `fuelType?`, `transmission?`, `notes?`; CHECK(`yearTo IS NULL OR yearFrom <= yearTo`).
+**VehicleCompatibility** (many-to-many). `productId`, `vehicleId`, `position?` (Front/Rear/Left/Right), `notes?`, `createdById`; unique(`productId`, `vehicleId`, `position`) NULLS NOT DISTINCT.
+
+A search such as "Toyota / Axio / 2012 / 1NZ-FE" becomes: join make → model → vehicle `WHERE 2012 BETWEEN yearFrom AND COALESCE(yearTo, 9999)` and engine code → compatibility → product. Indexes: (`modelId`, `yearFrom`, `yearTo`), `engineId`, and `VehicleCompatibility.vehicleId`.
+
+### 3.5 Parties
+**Supplier.** `code` (unique), `name`, `contactPerson?`, `phone?`, `email?`, `address?`, `paymentTermsDays?`, `notes?`, `isActive`, timestamps.
+**Customer.** `code` (unique), `name`, `phone?` (indexed, trigram), `email?`, `address?`, `creditLimit?` numeric(14,2) (null = no credit allowed), `creditDays?`, `notes?`, `isActive`, timestamps.
+There is **no balance column.** Balances are derived from `CustomerLedgerEntry` (§3.9).
+Walk-in sales have `Sale.customerId = NULL`, with an optional `walkInName` / `walkInPhone` on the sale.
+
+### 3.6 Inventory
+**InventoryLevel** (the requirement's "Inventory"). `productId`, `locationId`, `quantity` numeric(12,3) **CHECK (quantity >= 0)**, `averageCost` numeric(14,4), `updatedAt`; unique(`productId`, `locationId`).
+It is a running total of the ledger, maintained in the same transaction as each ledger row, so reads are O(1).
+
+**StockTransaction** (append-only ledger).
+
+| Column | Notes |
+|---|---|
+| productId, locationId | |
+| type | `OPENING, PURCHASE_RECEIPT, SALE, SALE_RETURN, PURCHASE_RETURN, ADJUSTMENT_IN, ADJUSTMENT_OUT, DAMAGE_OUT, DAMAGE_IN, WRITE_OFF, SALE_VOID, TRANSFER_OUT, TRANSFER_IN` |
+| quantityChange | Signed (+ in / − out), never 0 |
+| quantityAfter | Level after this movement. Makes the stock card readable and lets audits detect gaps |
+| unitCost, totalCost | Cost basis of this movement |
+| averageCostAfter | |
+| purchaseItemId? / saleItemId? / salesReturnItemId? / purchaseReturnItemId? / stockAdjustmentItemId? | **Explicit FKs** to the source line. CHECK `num_nonnulls(...) = 1` |
+| reversalOfId? | Self-FK for void reversals |
+| reason?, createdById, createdAt | |
+
+*Decision:* explicit nullable FKs instead of a polymorphic `(referenceType, referenceId)`, because the database can then enforce that the referenced row exists.
+Indexes: (`productId`, `createdAt`), (`locationId`, `createdAt`), (`type`, `createdAt`).
+
+**StockAdjustment.** `adjustmentNumber` (unique), `locationId`, `type` enum `OPENING | COUNT_CORRECTION | DAMAGE | MISSING | FOUND | WRITE_OFF`, `reason` (required), `notes?`, `createdById`, `approvedById?`, `postedAt`.
+**StockAdjustmentItem.** `adjustmentId`, `productId`, `quantityChange` (signed), `unitCost` (required for increases: opening and found stock), `reason?`.
+
+**Damaged stock** is a **move** from `MAIN` to `DAMAGED` (`DAMAGE_OUT` + `DAMAGE_IN`), so it is excluded from sellable stock while still being tracked and valued. From there it is either returned to the supplier (purchase return from the DAMAGED location) or written off (`WRITE_OFF`, which counts as a loss in reports).
+
+### 3.7 Purchases & supplier side
+**Purchase.** `purchaseNumber` (unique), `supplierId`, `branchId`, `locationId`, `supplierInvoiceNumber?`, `supplierInvoiceDate?`, `status` `DRAFT | RECEIVED | CANCELLED`, `subtotal`, `discountTotal`, `chargesTotal`, `taxTotal`, `grandTotal`, `paymentStatus` `UNPAID | PARTIALLY_PAID | PAID`, `dueDate?`, `notes?`, `idempotencyKey` (unique), `receivedAt?`, `receivedById?`, `cancelledAt?`, `cancelledById?`, `cancelReason?`, `createdById`, timestamps.
+Unique(`supplierId`, `supplierInvoiceNumber`) where not null, so the same supplier bill cannot be entered twice.
+
+**PurchaseItem.** `purchaseId`, `productId`, `quantity`, `unitCost`, `discountAmount`, `lineTotal`, `landedUnitCost` (unit cost after the share of charges and discounts; this is what feeds WAC).
+**PurchaseCharge.** `purchaseId`, `description` (transport, handling…), `amount`.
+
+**SupplierPayment.** `paymentNumber` (unique), `supplierId`, `amount`, `paymentMethodId`, `paidAt`, `reference?`, `notes?`, `status` `POSTED | VOIDED`, `idempotencyKey`, `createdById`.
+**SupplierPaymentAllocation.** `supplierPaymentId`, `purchaseId`, `amount`. This is the requirement's "PurchasePayment". A payment made while entering a purchase is a SupplierPayment allocated to that purchase. One model covers both paying on the spot and paying later.
+
+**PurchaseReturn.** `returnNumber`, `purchaseId`, `supplierId`, `locationId` (MAIN or DAMAGED), `reason`, `totalAmount`, `settlement` `CREDIT_NOTE | REFUND`, `createdById`, `createdAt`.
+**PurchaseReturnItem.** `purchaseReturnId`, `purchaseItemId`, `productId`, `quantity`, `unitCost` (the original landed cost), `lineTotal`.
+
+**SupplierLedgerEntry** (append-only). `supplierId`, `type` `PURCHASE | PAYMENT | RETURN | REFUND | ADJUSTMENT | REVERSAL`, `amount` (signed: + means the shop owes more), FK to the source document, `description`, `createdById`, `createdAt`.
+Supplier balance = `SUM(amount)`.
+
+### 3.8 Sales
+**Sale.** `invoiceNumber` (unique), `branchId`, `locationId`, `customerId?`, `walkInName?`, `walkInPhone?`, `status` `COMPLETED | VOIDED`, `subtotal`, `discountTotal`, `taxTotal`, `grandTotal`, `costTotal` (COGS snapshot), `paymentStatus`, `dueDate?`, `currencyCode`, `notes?`, `idempotencyKey` (unique), `soldById`, `soldAt`, `voidedAt?`, `voidedById?`, `voidReason?`.
+CHECK: if `customerId IS NULL` then `paymentStatus = 'PAID'` (walk-ins cannot take credit).
+
+**SaleItem.** `saleId`, `productId`, `productName` and `sku` (snapshots), `quantity`, `listPrice` (product price at sale time), `unitPrice`, `discountAmount`, `taxRate`, `taxAmount`, `lineTotal`, `unitCost` (WAC at the moment of sale), `lineCost`.
+Historical prices and costs never change when product prices change later.
+
+**PaymentMethod.** `code` (unique), `name`, `kind` `CASH | CARD | BANK_TRANSFER | CHEQUE | OTHER`, `isActive`, `sortOrder`. Seeded with Cash, Card and Bank Transfer, and configurable in settings.
+**SalePayment.** Tenders taken at the counter: `saleId`, `paymentMethodId`, `amount`, `tenderedAmount?`, `changeAmount?`, `reference?`, `receivedById`, `receivedAt`.
+
+**SalesReturn.** `returnNumber`, `saleId`, `customerId?`, `reason`, `subtotal`, `settlement` `CASH_REFUND | ACCOUNT_CREDIT`, `refundAmount`, `processedById`, `createdAt`.
+**SalesReturnItem.** `salesReturnId`, `saleItemId`, `productId`, `quantity`, `unitPrice` (from the original line, net of discount), `lineTotal`, `unitCost` (from the original line, which reverses COGS exactly), `condition` `SELLABLE | DAMAGED`, `toLocationId`.
+
+### 3.9 Customer credit
+**CustomerPayment.** `receiptNumber` (unique), `customerId`, `amount`, `paymentMethodId`, `receivedAt`, `reference?`, `notes?`, `status` `POSTED | VOIDED`, `idempotencyKey`, `receivedById`.
+**CustomerPaymentAllocation.** `customerPaymentId`, `saleId`, `amount`. By default, payments are auto-allocated to the oldest open invoices first (FIFO), and the user can change this. Allocation gives per-invoice outstanding amounts and overdue ageing.
+**CustomerLedgerEntry** (append-only). `customerId`, `type` `SALE | PAYMENT | SALE_RETURN | REFUND | ADJUSTMENT | REVERSAL`, `amount` (signed: + means the customer owes more), and one of `saleId? | salePaymentId? | customerPaymentId? | salesReturnId?`, `description`, `createdById`, `createdAt`.
+
+- **Balance** = `SUM(amount)` per customer, using an index on (`customerId`, `createdAt`). This is cheap at single-shop volumes. A cached balance can be added later behind the same function, because the ledger remains the source of truth.
+- **Account statement** = the ledger rows in order, with a running total (`SUM() OVER (ORDER BY createdAt)`).
+- **Invoice outstanding** = `grandTotal − sale payments − allocations − return credits`.
+
+### 3.10 System
+**SystemSetting.** `key` (unique), `value` jsonb, `updatedById`, `updatedAt`. Each key has a zod schema in code (`shop.profile`, `shop.logo`, `currency`, `timezone`, `invoice.numbering`, `tax.default`, `inventory.defaultReorderLevel`, `sales.maxDiscountPercent`…).
+**TaxRate.** `name`, `rate` numeric(5,2), `isDefault`, `isActive`.
+**DocumentSequence.** `key` (`SALE`, `PURCHASE`, …), `prefix`, `period` (e.g. `2026`), `nextValue`, `padding`; PK(`key`, `period`).
+**AuditLog** (append-only). `id` bigint identity, `userId?`, `action` (`product.updated`…), `entityType`, `entityId?`, `changes` jsonb (before/after diff), `ipAddress?`, `userAgent?`, `requestId?`, `createdAt`; indexes on (`entityType`, `entityId`), (`userId`, `createdAt`) and `createdAt`.
+**RateLimitBucket.** `key`, `windowStart`, `count`; PK(`key`, `windowStart`).
+
+### 3.11 Mapping to the requested entity list
+| Requested | In this design |
+|---|---|
+| User / Role / Permission | UserProfile (+ Supabase `auth.users`), Role, Permission, RolePermission |
+| Inventory | InventoryLevel (per product **per location**) + Branch + InventoryLocation |
+| VehicleCompatibility | VehicleCompatibility → Vehicle (variant) → VehicleModel → VehicleMake, plus VehicleEngine |
+| PurchasePayment | SupplierPayment + SupplierPaymentAllocation |
+| ProductReturn / ReturnItem | Split into SalesReturn(+Item) and PurchaseReturn(+Item), so that each return line has a real FK to the original sale or purchase line |
+| Added | ProductPartNumber, PurchaseCharge, PaymentMethod, TaxRate, DocumentSequence, CustomerLedgerEntry, SupplierLedgerEntry, CustomerPaymentAllocation, StockAdjustmentItem, RateLimitBucket |
+
+## 4. Integrity enforced by the database (not just code)
+
+1. `inventory_level.quantity >= 0`. Negative stock is impossible even if a service has a bug.
+2. Unique SKU, barcode, every document number, every `idempotencyKey`, and (supplier, supplier invoice number).
+3. Trigger `forbid_update_delete()` on `stock_transaction`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log`. Corrections are always new reversal rows.
+4. CHECK constraints: amounts ≥ 0 on document lines, `quantity > 0` on lines, `quantityChange <> 0`, exactly one source FK per stock transaction, walk-in sales must be fully paid.
+5. FKs use `ON DELETE RESTRICT` throughout. Only owned child rows of *draft* purchases cascade.
+6. A reconciliation query (run in the integration tests, and available as an admin health check): `InventoryLevel.quantity = SUM(StockTransaction.quantityChange)` for every (product, location).
+
+## 5. Index plan (initial)
+
+- Product: `sku` unique; trigram GIN on `name`, `sku`, `mpnNormalized`; btree on `categoryId`, `brandId`, `status`.
+- ProductPartNumber: `normalized` (btree + trigram).
+- Customer: trigram on `name` and `phone`. Supplier: trigram on `name`.
+- Sale: (`soldAt`), (`customerId`, `soldAt`), (`soldById`, `soldAt`), (`status`, `soldAt`). SaleItem: (`productId`), (`saleId`).
+- Purchase: (`supplierId`, `createdAt`), (`status`, `receivedAt`). PurchaseItem: (`productId`).
+- Ledgers: (`customerId`, `createdAt`), (`supplierId`, `createdAt`). StockTransaction: see §3.6.
+
+These indexes get revisited with `EXPLAIN ANALYZE` on realistic seed volumes in Phase 8.
+
+## 6. Concurrency: how two cashiers can't sell the last unit twice
+
+Inside the sale transaction, for each line (lines sorted by `productId` so lock order is consistent and deadlocks are avoided):
+
+```sql
+UPDATE inventory_level
+   SET quantity = quantity - $qty, updated_at = now()
+ WHERE product_id = $product AND location_id = $location
+   AND quantity >= $qty
+RETURNING quantity, average_cost;
+```
+
+- The `UPDATE` takes a **row lock**. A second transaction touching the same row waits until the first commits.
+- Under READ COMMITTED, Postgres **re-checks the `WHERE` against the committed row** once the wait ends. If the first sale took the last unit, `quantity >= $qty` is now false, zero rows come back, and the service throws `InsufficientStock` and rolls back the second sale entirely.
+- No "read stock, then write" gap exists, so no SERIALIZABLE retries are needed. The `CHECK (quantity >= 0)` is the final safety net.
+- The integration test fires N parallel sales at a product with stock < N and asserts that exactly `stock` of them succeed and that the ledger reconciles.
+
+Document numbers use the same technique: `UPDATE document_sequence SET next_value = next_value + 1 … RETURNING`. Inside the transaction this gives no gaps when a sale fails.
+
+## 7. Costing: weighted average cost (WAC)
+
+The cost is kept per (product, location) on `InventoryLevel.averageCost`.
+
+**On receipt** (purchase received, opening stock, found stock, sellable customer return):
+```
+newAvg = (oldQty × oldAvg + inQty × inUnitCost) / (oldQty + inQty)
+```
+This is done in a single SQL `UPDATE … SET average_cost = …, quantity = quantity + $q`.
+
+- Purchases use `landedUnitCost`: the line cost after line discount, plus the line's share of invoice charges and invoice discount, allocated **by line value**.
+- Sellable customer returns come back at the **original `SaleItem.unitCost`**, which keeps COGS reversal exact.
+
+**On issue** (sale, damage move, purchase return, write-off), the average is unchanged and the cost leaves at the current average. For a sale, that cost is snapshotted to `SaleItem.unitCost`.
+Purchase returns leave at the original `landedUnitCost`, and the average is recalculated for the remaining stock.
+
+**Reports:**
+- COGS = Σ `SaleItem.lineCost` − Σ `SalesReturnItem.quantity × unitCost`
+- Gross profit = net revenue − COGS
+- Stock valuation = Σ `quantity × averageCost`
+
+The current `Product.purchasePrice` is never used for profit.
