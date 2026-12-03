@@ -5,8 +5,28 @@ Each phase ends with these checks passing: `tsc --noEmit`, `eslint`, `vitest run
 ## Phase 0: Analysis & architecture ✅ (this phase)
 The five documents in `docs/`. No code changes.
 
-## Phase 1: Foundation
-**Build**
+## Phase 1: Foundation ✅ (completed 2026-12-04)
+
+**Delivered**
+- `src/` layout and pinned dependencies (Prisma 7.10.1, @supabase/ssr 0.12.7, zod 4, shadcn/ui with the Radix base, Vitest 5). Local Supabase runs via the CLI.
+- 3 migrations:
+  - identity, organization, configuration, sequence, audit and rate-limit tables
+  - the append-only audit trigger, CHECKs, single-default triggers, RLS on every table, and privileges revoked from `anon`/`authenticated`
+- Idempotent seed: 30 permissions, 4 roles with defaults, the default branch and its locations (MAIN, DAMAGED), payment methods, and the first owner.
+- Auth: `proxy.ts` session refresh, the `getCurrentUser()` DAL (verified JWT, active profile, fresh permissions), server login/logout with rate limits and audit, and a cross-device password reset.
+- `withApi`/`withPublicApi`: auth, permission, CSRF origin check, zod, uniform errors, Decimal-safe JSON.
+- Users (create/edit/role/activate/deactivate/set password, last-owner protection, no self-escalation), Roles & permissions editor, Settings (shop, currency/time, numbering, sales and inventory rules, payment methods), My profile, Audit log viewer.
+- Shared UI: sidebar shell, breadcrumbs, URL-driven search, filters and pagination, form fields, confirm dialog, empty/loading/error/access-denied states, toasts.
+- Tests: 53 unit + 24 integration (real Postgres). End-to-end checks against the real Supabase Auth: login, 401/403, CSRF, deactivation of a live session, reset email via Mailpit.
+
+**Changes from the original plan**
+- `TaxRate` and the tax settings UI move to Phase 5, where tax is used. (An empty table was created and dropped by a follow-up migration rather than resetting the database.)
+- The shop logo upload moves to Phase 2 with the Storage/bucket setup.
+- The audit log viewer and the route-guard test were pulled forward from Phase 8.
+- The password reset uses a token-hash link instead of PKCE (see ARCHITECTURE §6).
+- Audit logging has an on/off switch (`AUDIT_LOG_ENABLED`). It is off in the development `.env` to save space, and on by default everywhere else.
+
+**Original Phase 1 scope**
 - Move `app/` to `src/app/` and update the `@/*` alias. Add `.env.example`.
 - Dependencies (pinned): `prisma@7.10.x`, `@prisma/client`, `@prisma/adapter-pg`, `pg`, `@supabase/ssr`, `@supabase/supabase-js`, `zod`, `react-hook-form`, `@hookform/resolvers`, shadcn/ui set, `lucide-react`, `sonner`, `server-only`; dev: `vitest`, `supabase` CLI, `tsx`.
 - Local Supabase stack (`supabase init/start`, Docker) for development and tests.
@@ -23,6 +43,7 @@ The five documents in `docs/`. No code changes.
 **Exit:** the owner can log in, create a cashier, and the cashier is blocked from `/users` and from `/api/users` (403).
 
 ## Phase 2: Master data
+- `pg_trgm` extension + trigram indexes; Supabase Storage bucket and policies; shop logo upload.
 - Categories (2-level tree), brands.
 - Products: CRUD, archive, search (name/SKU/part number, trigram), filters, sort and pagination, duplicate SKU/MPN handling, alternate/OEM part numbers.
 - Product images via Supabase Storage (bucket, policies, signed upload, confirm, reorder, primary image).
@@ -46,6 +67,7 @@ The five documents in `docs/`. No code changes.
 
 ## Phase 5: Sales & POS
 - POS screen: fast search (name/SKU/part number/vehicle), keyboard-first cart, line and invoice discounts, customer picker / walk-in, split payments, change calculation, idempotent submit.
+- Tax rates (`TaxRate` table, tax settings UI).
 - Sale completion service (SAL-01…11), invoice numbering, receipt (80 mm) and invoice (A4) print pages.
 - Sales history and detail, void (reversal).
 - Sales returns (sellable or damaged, refund or account credit).
@@ -66,7 +88,8 @@ The five documents in `docs/`. No code changes.
 
 ## Phase 8: Hardening & production readiness
 - Permission audit of every route (an automated test enumerates the route handlers and checks that each one uses `withApi`).
-- Audit log viewer (owner).
+- Audit log viewer (owner). ✅ Done in Phase 1.
+- **Turn audit logging back on:** remove `AUDIT_LOG_ENABLED=false` from every environment (or set `"true"`), then check that a login creates an `auth.login` row.
 - Rate limits on sensitive endpoints, security headers, upload review.
 - Index review with `EXPLAIN` on generated volume (e.g. 20k products, 200k sales lines).
 - Error monitoring (structured logs + request IDs; optional Sentry if approved).

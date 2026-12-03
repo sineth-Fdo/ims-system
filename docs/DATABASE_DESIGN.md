@@ -193,8 +193,8 @@ Historical prices and costs never change when product prices change later.
 
 ### 3.10 System
 **SystemSetting.** `key` (unique), `value` jsonb, `updatedById`, `updatedAt`. Each key has a zod schema in code (`shop.profile`, `shop.logo`, `currency`, `timezone`, `invoice.numbering`, `tax.default`, `inventory.defaultReorderLevel`, `sales.maxDiscountPercent`…).
-**TaxRate.** `name`, `rate` numeric(5,2), `isDefault`, `isActive`.
-**DocumentSequence.** `key` (`SALE`, `PURCHASE`, …), `prefix`, `period` (e.g. `2026`), `nextValue`, `padding`; PK(`key`, `period`).
+**TaxRate.** `name`, `rate` numeric(5,2), `isDefault`, `isActive`. *Added in Phase 5, where tax is first used. It was briefly part of the foundation migration and was then removed by a follow-up migration.*
+**DocumentSequence.** `key` (`SALE`, `PURCHASE`, …), `period` (`2026` for yearly reset, `ALL` otherwise), `nextValue`; PK(`key`, `period`). Prefix and padding come from the `numbering` setting when a number is formatted.
 **AuditLog** (append-only). `id` bigint identity, `userId?`, `action` (`product.updated`…), `entityType`, `entityId?`, `changes` jsonb (before/after diff), `ipAddress?`, `userAgent?`, `requestId?`, `createdAt`; indexes on (`entityType`, `entityId`), (`userId`, `createdAt`) and `createdAt`.
 **RateLimitBucket.** `key`, `windowStart`, `count`; PK(`key`, `windowStart`).
 
@@ -212,7 +212,8 @@ Historical prices and costs never change when product prices change later.
 
 1. `inventory_level.quantity >= 0`. Negative stock is impossible even if a service has a bug.
 2. Unique SKU, barcode, every document number, every `idempotencyKey`, and (supplier, supplier invoice number).
-3. Trigger `forbid_update_delete()` on `stock_transaction`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log`. Corrections are always new reversal rows.
+3. Trigger `forbid_update_delete()` on `stock_transaction`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1. The other tables get the trigger in their phases.)*
+4a. "At most one default" rules (default branch, default location per branch) use deferred constraint triggers (`enforce_single_default()`) instead of partial unique indexes, because Prisma's index diffing would try to drop indexes it doesn't model.
 4. CHECK constraints: amounts ≥ 0 on document lines, `quantity > 0` on lines, `quantityChange <> 0`, exactly one source FK per stock transaction, walk-in sales must be fully paid.
 5. FKs use `ON DELETE RESTRICT` throughout. Only owned child rows of *draft* purchases cascade.
 6. A reconciliation query (run in the integration tests, and available as an admin health check): `InventoryLevel.quantity = SUM(StockTransaction.quantityChange)` for every (product, location).

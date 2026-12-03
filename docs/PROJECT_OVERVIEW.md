@@ -1,6 +1,6 @@
 # Project Overview — Vehicle Spare Parts Inventory Management System
 
-> Status: **Phase 0 (analysis & architecture) — awaiting approval before Phase 1.**
+> Status: **Phase 1 (Foundation) complete.** Next: Phase 2 (Master data).
 > Last updated: 2026-12-04
 
 ## 1. Purpose
@@ -57,7 +57,7 @@ Cash drawer and shift reconciliation, e-commerce, accounting ledger integration,
 | Testing | Vitest; local Supabase (Docker) for integration tests | Docker is available on the dev machine |
 | Hosting | Vercel + Supabase + GitHub | |
 
-## 5. Current project state (inspected 2026-12-04)
+## 5. Starting point (inspected 2026-12-04, before Phase 1)
 
 - A fresh `create-next-app` scaffold with one commit and a clean working tree.
 - The `app/` directory is at the repo root (no `src/`). Phase 1 moves it to `src/app/` to match the agreed structure and updates the `@/*` path alias.

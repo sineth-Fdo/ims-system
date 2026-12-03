@@ -1,0 +1,216 @@
+// Vehicle Spare Parts Inventory Management System: database schema.
+// See docs/DATABASE_DESIGN.md for the reasoning behind each table.
+//
+// Conventions:
+//   * UUID primary keys (gen_random_uuid()), except AuditLog (bigint identity).
+//   * Models are PascalCase and tables snake_case (@@map); columns are snake_case (@map).
+//   * Money uses Decimal(14,2), costs Decimal(14,4), quantities Decimal(12,3). There are no floats.
+//   * CHECK constraints, append-only triggers, RLS and pg_trgm live in migration SQL,
+//     because Prisma does not model them (Prisma ignores them, so they are never dropped).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Identity & access ─────────────────────────────
+
+/// Application profile for a Supabase Auth user. `id` equals auth.users.id.
+/// Passwords and credentials stay in Supabase's `auth` schema.
+model UserProfile {
+  id          String    @id @db.Uuid
+  fullName    String    @map("full_name")
+  email       String    @unique
+  phone       String?
+  roleId      String    @map("role_id") @db.Uuid
+  isActive    Boolean   @default(true) @map("is_active")
+  lastLoginAt DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdById String?   @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  role         Role          @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  createdBy    UserProfile?  @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdUsers UserProfile[] @relation("UserCreatedBy")
+
+  auditLogs       AuditLog[]
+  settingsUpdated SystemSetting[]
+
+  @@index([roleId])
+  @@map("user_profile")
+}
+
+model Role {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Stable machine key: owner, manager, cashier, stock_manager.
+  key         String   @unique
+  name        String
+  description String?
+  /// System roles cannot be deleted; the owner role always has every permission.
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  permissions RolePermission[]
+  users       UserProfile[]
+
+  @@map("role")
+}
+
+model Permission {
+  id          String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// e.g. "sales.create". Defined in src/lib/permissions/keys.ts and synced by the seed.
+  key         String @unique
+  module      String
+  description String
+
+  roles RolePermission[]
+
+  @@map("permission")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permission")
+}
+
+// ───────────────────────────── Organization ─────────────────────────────
+
+/// A physical shop. v1 has exactly one (seeded "Main Shop"); the schema is ready for more.
+model Branch {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String   @unique
+  name      String
+  address   String?
+  phone     String?
+  isDefault Boolean  @default(false) @map("is_default")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  locations InventoryLocation[]
+
+  @@map("branch")
+}
+
+enum LocationType {
+  SELLABLE
+  DAMAGED
+  WAREHOUSE
+}
+
+/// Anywhere stock can sit: the shop floor, a quarantine area for damaged goods, or a warehouse.
+model InventoryLocation {
+  id        String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId  String       @map("branch_id") @db.Uuid
+  code      String
+  name      String
+  type      LocationType
+  isDefault Boolean      @default(false) @map("is_default")
+  isActive  Boolean      @default(true) @map("is_active")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@unique([branchId, code])
+  @@map("inventory_location")
+}
+
+// ───────────────────────────── Configuration ─────────────────────────────
+
+enum PaymentMethodKind {
+  CASH
+  CARD
+  BANK_TRANSFER
+  CHEQUE
+  OTHER
+}
+
+model PaymentMethod {
+  id        String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String            @unique
+  name      String
+  kind      PaymentMethodKind
+  isActive  Boolean           @default(true) @map("is_active")
+  /// System methods (e.g. CASH) cannot be deactivated because the POS relies on them.
+  isSystem  Boolean           @default(false) @map("is_system")
+  sortOrder Int               @default(0) @map("sort_order")
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("payment_method")
+}
+
+/// Key/value settings. Each key's JSON shape is validated by a zod schema in src/lib/settings.
+model SystemSetting {
+  key         String   @id
+  value       Json
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedBy UserProfile? @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@map("system_setting")
+}
+
+/// Human-readable document numbers (INV-2026-000123). Allocated with an atomic
+/// UPDATE ... RETURNING inside the business transaction, so numbers never repeat.
+model DocumentSequence {
+  key       String
+  /// Numbering period, e.g. "2026" for yearly reset or "ALL" for never.
+  period    String
+  nextValue Int      @default(1) @map("next_value")
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([key, period])
+  @@map("document_sequence")
+}
+
+// ───────────────────────────── Audit & security ─────────────────────────────
+
+/// Append-only (a DB trigger rejects UPDATE/DELETE).
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  userId     String?  @map("user_id") @db.Uuid
+  /// Dotted action name, e.g. "user.created", "settings.updated".
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  /// Before/after snapshot or diff. Never contains secrets.
+  changes    Json?
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  requestId  String?  @map("request_id")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user UserProfile? @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@map("audit_log")
+}
+
+/// Fixed-window rate limiter storage (works across serverless instances).
+model RateLimitBucket {
+  key         String
+  windowStart DateTime @map("window_start") @db.Timestamptz(6)
+  count       Int      @default(0)
+
+  @@id([key, windowStart])
+  @@index([windowStart])
+  @@map("rate_limit_bucket")
+}

@@ -80,7 +80,10 @@ supabase/                        # local Supabase config, storage policies (Supa
 tests/
   unit/                          # pure calculations (pricing, WAC, allocations, permissions)
   integration/                   # services against a real local Postgres
-proxy.ts → src/proxy.ts          # Next 16 replacement for middleware.ts
+src/proxy.ts                     # Next 16 replacement for middleware.ts
+src/app/auth/confirm/route.ts    # email-link landing (password reset)
+src/lib/api/client.ts            # browser fetch helper (unwraps {data}, maps {error} to form errors)
+src/components/forms/            # react-hook-form + zod field components, useApiForm()
 ```
 
 ## 4. Request lifecycle (write example: complete a sale)
@@ -109,6 +112,8 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 | **Cache Components** is on: data fetching is dynamic by default, and reading `cookies()` outside `<Suspense>` is a build error | The dashboard layout reads the session inside a `<Suspense>` boundary. Pages that must block on auth use `export const instant = false` |
 | Route Handlers are not cached unless `use cache` is used; the `dynamic` and `runtime` exports are not allowed | All business data stays uncached (live stock and balances). `use cache` + `cacheTag` may be used later for rarely changing data such as settings, categories and makes |
 | Navigation preserves route state with React `<Activity>` | Useful for POS: the cart survives navigating away and back. Forms must reset explicitly after a successful submit |
+| With **Partial Prefetching**, `cookies()` can resolve during a *runtime prerender*, where reading the clock or randomness is an error (`await io()` is required first) | `createSupabaseServerClient()` calls `await io()` after `cookies()`, because the Supabase auth client reads `Date.now()` as soon as it is created. *Learned in Phase 1: the build passed, and the error only showed in runtime server logs* |
+| `Math.random()` / `Date.now()` inside a component that is part of the static shell is a build error | Skeletons use deterministic widths. A "current year" is computed on the server in the shop timezone and passed down as a prop |
 
 ## 6. Authentication & authorization
 
@@ -122,7 +127,11 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
   4. is memoized per request with React `cache()`
 - **Creating employees.** The owner creates the account in the UI. The server uses the Supabase **Admin API** (service-role key, server-only) to create the auth user, then inserts the `UserProfile` in the same flow.
 - **Deactivating.** Sets `isActive = false` *and* bans the auth user in Supabase, so existing sessions die on the next refresh.
-- **Password reset.** Supabase's reset email flow. The owner can also set a temporary password from the Users screen.
+- **Login and logout** go through our Route Handlers (`/api/auth/login`, `/api/auth/logout`), not the browser SDK. That lets the server rate-limit attempts, audit logins and failures, and refuse accounts whose profile is inactive. Every failure returns the same "Invalid email or password." message, so the response never reveals which accounts exist.
+- **Password reset.** The email link points to `/auth/confirm?token_hash=…&type=recovery` (template: `supabase/templates/recovery.html`). The route verifies the token with `verifyOtp` and opens `/reset-password` with a short-lived session.
+  - *Why not the default PKCE link:* PKCE needs a cookie from the browser that requested the reset, so it fails when the email is opened on another device, such as a phone. That failure was confirmed in Phase 1 testing.
+  - The owner can also set a password directly from the Users screen.
+- **Creating employees** has to coordinate two systems, so the order is fixed: create the Supabase login, then the profile and audit row in one DB transaction. If the DB step fails, the login is deleted again, which leaves no orphan accounts.
 
 ### Authorization (RBAC)
 - Tables: `Role`, `Permission`, `RolePermission`, plus `UserProfile.roleId`.
@@ -152,10 +161,13 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 ## 9. Security checklist (applies to all phases)
 
 - Secrets live only in environment variables. `SUPABASE_SERVICE_ROLE_KEY` and `DATABASE_URL` are imported only from `server-only` modules, and nothing secret gets the `NEXT_PUBLIC_` prefix.
-- Every API route goes through `withApi()`, which handles auth, permissions, zod validation and error mapping. A lint test asserts there is no unwrapped handler.
+- Every API route goes through `withApi()` (or `withPublicApi()` for login and reset), which handles auth, permissions, zod validation and error mapping. The unit test `route-guards.test.ts` fails if any handler is unwrapped.
+- **CSRF:** session cookies are `SameSite=Lax`, and `withApi` also rejects state-changing requests whose `Origin` header doesn't match the host.
+- **Baseline security headers** (frame denial, nosniff, referrer policy, HSTS) are set in `next.config.ts`. A full nonce-based CSP comes in Phase 8.
 - Writes that create documents (sales, purchases, payments, returns) require an `idempotencyKey` with a unique constraint, which protects against double clicks and network retries.
 - Rate limiting: Supabase Auth already rate-limits login and reset. Our own sensitive endpoints (user creation, password set, payments, voids) use a small **Postgres-backed fixed-window limiter** (`RateLimitBucket` table), so no Redis is needed.
 - The audit log is append-only and enforced by a database trigger. It records login, user and permission changes, product changes, documents, adjustments, payments and voids.
+- During development, audit writes can be switched off with `AUDIT_LOG_ENABLED=false` to save database space. `recordAudit()` then does nothing; services keep calling it, so turning it back on needs no code change. Anything other than exactly `"false"` keeps logging on, so a missing variable in production cannot disable the audit trail.
 - Uploads are validated server-side, use server-chosen object paths, and rely on bucket policies.
 - Security headers (CSP, frame-ancestors, referrer-policy) are set in `next.config.ts` headers.
 

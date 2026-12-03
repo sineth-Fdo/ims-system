@@ -1,0 +1,37 @@
+import "server-only";
+import { prisma } from "@/lib/prisma";
+import { RateLimitError } from "@/lib/errors";
+
+/**
+ * Fixed-window rate limiter stored in Postgres, so it works across serverless instances with
+ * no extra infrastructure. One atomic upsert per check. Good enough for login and sensitive
+ * admin endpoints (low volume); it is not meant for high-traffic public APIs.
+ */
+export type RateLimitRule = { limit: number; windowSeconds: number };
+
+export const RATE_LIMITS = {
+  login: { limit: 10, windowSeconds: 300 },
+  passwordReset: { limit: 5, windowSeconds: 900 },
+  userAdmin: { limit: 30, windowSeconds: 300 },
+} satisfies Record<string, RateLimitRule>;
+
+export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {
+  const windowMs = rule.windowSeconds * 1000;
+  const windowStart = new Date(Math.floor(now.getTime() / windowMs) * windowMs);
+
+  const rows = await prisma.$queryRaw<{ count: number }[]>`
+    INSERT INTO rate_limit_bucket (key, window_start, count)
+    VALUES (${key}, ${windowStart}, 1)
+    ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limit_bucket.count + 1
+    RETURNING count`;
+
+  // Opportunistic cleanup of old windows (about 1 in 100 calls); no cron job needed.
+  if (Math.random() < 0.01) {
+    await prisma.$executeRaw`DELETE FROM rate_limit_bucket WHERE window_start < ${new Date(now.getTime() - 86_400_000)}`;
+  }
+
+  if ((rows[0]?.count ?? 0) > rule.limit) {
+    const retryAfter = Math.ceil((windowStart.getTime() + windowMs - now.getTime()) / 1000);
+    throw new RateLimitError(retryAfter);
+  }
+}

@@ -1,0 +1,78 @@
+/**
+ * Time handling. The database stores UTC (timestamptz). Business periods such as "today" or
+ * "this month" are defined in the shop's timezone (setting `localization.timezone`, default
+ * Asia/Colombo), so a sale at 00:30 local time counts for that local day.
+ */
+export const DEFAULT_TIMEZONE = "Asia/Colombo";
+
+type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
+
+function partsInZone(date: Date, timeZone: string): Parts {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const map: Record<string, number> = {};
+  for (const p of fmt.formatToParts(date)) {
+    if (p.type !== "literal") map[p.type] = Number(p.value);
+  }
+  return { year: map.year, month: map.month, day: map.day, hour: map.hour, minute: map.minute, second: map.second };
+}
+
+/** Offset (ms) of `timeZone` from UTC at the given instant. */
+function zoneOffsetMs(date: Date, timeZone: string): number {
+  const p = partsInZone(date, timeZone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return asUtc - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+/** The UTC instant at which local wall-clock time (y-m-d 00:00) begins in `timeZone`. */
+export function zonedMidnight(year: number, month: number, day: number, timeZone = DEFAULT_TIMEZONE): Date {
+  const guess = new Date(Date.UTC(year, month - 1, day));
+  const offset = zoneOffsetMs(guess, timeZone);
+  const result = new Date(guess.getTime() - offset);
+  // Re-check once in case the offset differs at the corrected instant (DST transitions).
+  const offset2 = zoneOffsetMs(result, timeZone);
+  return offset2 === offset ? result : new Date(guess.getTime() - offset2);
+}
+
+export type DateRange = { start: Date; end: Date }; // [start, end)
+
+export function dayRange(at: Date = new Date(), timeZone = DEFAULT_TIMEZONE): DateRange {
+  const p = partsInZone(at, timeZone);
+  const start = zonedMidnight(p.year, p.month, p.day, timeZone);
+  const next = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+  const end = zonedMidnight(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), timeZone);
+  return { start, end };
+}
+
+export function monthRange(at: Date = new Date(), timeZone = DEFAULT_TIMEZONE): DateRange {
+  const p = partsInZone(at, timeZone);
+  const start = zonedMidnight(p.year, p.month, 1, timeZone);
+  const next = new Date(Date.UTC(p.year, p.month, 1));
+  const end = zonedMidnight(next.getUTCFullYear(), next.getUTCMonth() + 1, 1, timeZone);
+  return { start, end };
+}
+
+/** Local calendar year, used for yearly document numbering (INV-2026-000001). */
+export function localYear(at: Date = new Date(), timeZone = DEFAULT_TIMEZONE): number {
+  return partsInZone(at, timeZone).year;
+}
+
+export function formatDateTime(date: Date | string, timeZone = DEFAULT_TIMEZONE): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(date));
+}
+
+export function formatDate(date: Date | string, timeZone = DEFAULT_TIMEZONE): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "medium" }).format(new Date(date));
+}
