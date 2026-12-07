@@ -17,7 +17,8 @@
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "supabase:start": "supabase start",
-    "supabase:stop": "supabase stop"
+    "supabase:stop": "supabase stop",
+    "check:vercel": "bash scripts/check-vercel.sh"
   },
   "dependencies": {
     "@hookform/resolvers": "7.0.10",
