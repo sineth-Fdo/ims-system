@@ -11,9 +11,19 @@ import { createClient } from "@supabase/supabase-js";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { OWNER_ROLE_KEY } from "../src/lib/permissions/roles";
 import { isAuditLogEnabled } from "../src/lib/audit-flag";
+import { ensurePublicBucket } from "../src/lib/storage/bucket-setup";
+import { PUBLIC_BUCKET } from "../src/lib/storage/constants";
 import { seedReferenceData } from "./seed-data";
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DIRECT_URL ?? process.env.DATABASE_URL! }) });
+
+/** Secret-key Supabase client, or null when the Supabase settings are missing. */
+function supabaseAdminClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const secret = process.env.SUPABASE_SECRET_KEY;
+  if (!url || !secret) return null;
+  return createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
+}
 
 async function ensureOwner() {
   const ownerRole = await prisma.role.findUniqueOrThrow({ where: { key: OWNER_ROLE_KEY } });
@@ -26,14 +36,11 @@ async function ensureOwner() {
   const email = process.env.SEED_OWNER_EMAIL?.trim().toLowerCase();
   const password = process.env.SEED_OWNER_PASSWORD;
   const fullName = process.env.SEED_OWNER_NAME?.trim() || "Shop Owner";
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const secret = process.env.SUPABASE_SECRET_KEY;
-  if (!email || !password || !url || !secret) {
+  const supabase = supabaseAdminClient();
+  if (!email || !password || !supabase) {
     console.warn("! No owner exists. Set SEED_OWNER_EMAIL, SEED_OWNER_PASSWORD, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY, then re-run.");
     return;
   }
-
-  const supabase = createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
 
   // Reuse an existing auth account with this email (e.g. a re-run after a partial failure).
   let authUserId: string | undefined;
@@ -71,6 +78,13 @@ async function main() {
   const result = await seedReferenceData(prisma);
   console.log(`✓ Reference data synced (removed ${result.removedPermissions} obsolete permissions)`);
   await ensureOwner();
+  const admin = supabaseAdminClient();
+  if (admin) {
+    const bucket = await ensurePublicBucket(admin);
+    console.log(`✓ Storage bucket "${PUBLIC_BUCKET}" ${bucket}`);
+  } else {
+    console.warn("! Supabase settings missing: storage bucket not set up.");
+  }
 }
 
 main()

@@ -3,13 +3,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Security guard: every API route handler must go through withApi (authenticated) or
- * withPublicApi (explicitly public). A new endpoint that forgets the wrapper fails this test.
+ * Security guard: every API route handler must go through withApi (authenticated),
+ * withPublicApi (explicitly public) or withCronApi (scheduled jobs, secret-protected).
+ * A new endpoint that forgets the wrapper fails this test.
  */
 const APP_DIR = path.resolve(import.meta.dirname, "../../src/app");
 // Non-API routes that are public by design (email link landing). Review before adding to this list.
 const ALLOWED_UNWRAPPED = new Set(["auth/confirm/route.ts"]);
 const PUBLIC_API = new Set(["api/auth/login/route.ts", "api/auth/logout/route.ts", "api/auth/forgot-password/route.ts"]);
+const CRON_PREFIX = "api/cron/";
 
 function routeFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -32,8 +34,8 @@ describe("route handlers", () => {
     const exported = [...source.matchAll(/export\s+(?:const|async function|function)\s+(GET|POST|PUT|PATCH|DELETE)\b(.*)/g)];
     expect(exported.length, "no HTTP handlers exported").toBeGreaterThan(0);
     for (const [, method, rest] of exported) {
-      const wrapper = PUBLIC_API.has(file) ? /=\s*withPublicApi\b/ : /=\s*withApi\b/;
-      expect(rest, `${method} in ${file} must use ${PUBLIC_API.has(file) ? "withPublicApi" : "withApi"}`).toMatch(wrapper);
+      const expected = PUBLIC_API.has(file) ? "withPublicApi" : file.startsWith(CRON_PREFIX) ? "withCronApi" : "withApi";
+      expect(rest, `${method} in ${file} must use ${expected}`).toMatch(new RegExp(`=\\s*${expected}\\b`));
     }
   });
 });

@@ -32,7 +32,7 @@ describe("role permissions", () => {
     expect(await prisma.auditLog.count({ where: { action: "role.permissions_changed", entityId: cashierRole } })).toBeGreaterThan(0);
 
     // Re-seeding must not undo the owner's customization.
-    await seedReferenceData(prisma);
+    await seedReferenceData(prisma as unknown as Parameters<typeof seedReferenceData>[0]);
     expect((await loadAuthUser(cashierId))!.permissions.has("reports.operational")).toBe(true);
 
     await setRolePermissions(owner, cashierRole, [...before.permissions]);

@@ -114,6 +114,8 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 | Navigation preserves route state with React `<Activity>` | Useful for POS: the cart survives navigating away and back. Forms must reset explicitly after a successful submit |
 | With **Partial Prefetching**, `cookies()` can resolve during a *runtime prerender*, where reading the clock or randomness is an error (`await io()` is required first) | `createSupabaseServerClient()` calls `await io()` after `cookies()`, because the Supabase auth client reads `Date.now()` as soon as it is created. *Learned in Phase 1: the build passed, and the error only showed in runtime server logs* |
 | `Math.random()` / `Date.now()` inside a component that is part of the static shell is a build error | Skeletons use deterministic widths. A "current year" is computed on the server in the shop timezone and passed down as a prop |
+| On routes with dynamic params (`/products/[id]`), a Client Component that reads URL data (`usePathname`, `useSearchParams`) outside `<Suspense>` is a build error | The breadcrumbs sit in their own `<Suspense>`, and the sidebar reads the pathname only in the menu that streams in after the session loads; its static skeleton never reads the URL. *Learned in Phase 2, when the first dynamic routes were added* |
+| After a page starts streaming, `notFound()` can't change the status code: the response stays `200`, shows the 404 UI and gets `noindex` | Acceptable for an internal app. API routes still return a real `404` |
 
 ## 6. Authentication & authorization
 
@@ -146,29 +148,38 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 - **Runtime** connects through Supabase's Supavisor **transaction-mode pooler** (port 6543), which suits serverless. **Migrations** use the **direct/session** connection.
 - **Interactive transactions** (`prisma.$transaction(async tx => …)`) are used for every multi-row business operation. Isolation is READ COMMITTED combined with row locks taken by atomic `UPDATE … WHERE … RETURNING`. DATABASE_DESIGN §6 explains why that is enough.
 - Raw SQL (`tx.$queryRaw`) is used only in the repositories, for things Prisma cannot express atomically: conditional stock decrement, the weighted average cost update and sequence allocation.
+- **Stock changes only through `applyMovement()`** in `src/repositories/inventory.repository.ts`. It updates `inventory_level` with one atomic statement and appends one `stock_transaction` row, so the level always equals the sum of the ledger. Documents lock rows in product-id order, so concurrent documents can't deadlock each other.
+- **Connection budget.** Each serverless instance has its own small pool (default 2 on Vercel, `DATABASE_POOL_MAX` overrides) and waits at most 10 s for a free connection. Production logs a warning at start-up if `DATABASE_URL` is a Supabase URL that isn't the transaction pooler (6543).
+- **Failures.** `src/lib/db-errors.ts` sorts database errors: unreachable, pool full or too slow → `503 SERVICE_UNAVAILABLE` with `Retry-After` ("nothing was saved, try again"); deadlock or serialization failure → `409 WRITE_CONFLICT`; the negative-stock CHECK → `422 INSUFFICIENT_STOCK`. Read queries (`find*`, `count`, `aggregate`, `groupBy`) are retried twice by a Prisma client extension. Writes are never retried one query at a time; whole all-or-nothing transactions (stock adjustments) are retried with `withDbRetry`.
 - **Supabase Data API lockdown.** Supabase exposes the `public` schema over its REST API through the anon key. All our access goes through Prisma, so the migrations **enable RLS on every table with no policies**. That blocks the REST API completely, while our server-side Prisma role bypasses RLS.
 
-## 8. File storage
+## 8. File storage (built in Phase 2, hardened in Phase 3)
 
-- A Supabase Storage bucket `product-images`: **public read** (product photos are not sensitive, and public URLs can be cached by the CDN) and **no anonymous or authenticated writes**.
-- Upload flow:
-  1. The client asks `POST /api/uploads/product-image` with `{productId, fileName, contentType, size}`.
-  2. The server checks the permission, the MIME type (jpeg/png/webp) and the size (≤ 5 MB), then returns a **signed upload URL** for a server-generated path `products/{productId}/{uuid}.{ext}`.
-  3. The browser uploads directly to Storage. This avoids Vercel's ~4.5 MB request body limit.
-  4. The client calls `POST /api/products/{id}/images` to confirm. The server checks that the object exists and inserts a `ProductImage` row with its metadata.
-- Images are never stored in Postgres. Deleting an image removes both the row and the object.
+- One Supabase Storage bucket, `public-images`, created by `npm run db:seed` (`src/lib/storage/bucket-setup.ts`). It is **public read** (product photos and the logo are not secret, and public URLs are cacheable) and has **no write policies**: only the server, with the secret key, can hand out upload URLs. The bucket itself also enforces WebP/JPEG only and 2 MB per file.
+- **Resize in the browser first** (`src/lib/images/client-upload.ts`): the picked JPG, JPEG, PNG or WebP (up to 15 MB) is redrawn on a canvas to at most 1600 px and saved as WebP (JPEG on browsers that can't encode WebP), plus a 320 px thumbnail. The file is recognised by its type, or by its extension when the browser reports none (`sourceImageType`); the picker accepts both. Transparency (e.g. a PNG logo) is kept in WebP and turned white only in the JPEG fallback. PNG is not stored as PNG: the same picture as WebP is many times smaller. A 10 MB phone photo becomes roughly 100–300 KB. Redrawing also strips camera metadata such as GPS location. Next.js image optimization is turned off (`images.unoptimized`), so Vercel's metered optimizer is not used.
+- Upload flow for product images:
+  1. `POST /api/products/{id}/images/upload-url` with `{contentType}`. The server checks the permission, that the product is editable and has fewer than 8 images, then returns **signed upload URLs** for server-chosen paths `products/{productId}/{imageId}.webp` and `…-thumb.webp`. A signed URL accepts one upload and cannot overwrite a file.
+  2. The browser PUTs both files straight to Storage, which avoids Vercel's ~4.5 MB request body limit.
+  3. `POST /api/products/{id}/images` with `{imageId, contentType, width, height}`. The server derives the paths again from the ids (it never accepts a path from the client), checks that both files exist with the right type and size, and only then inserts the `ProductImage` row, under a row lock on the product so two uploads can't exceed the limit.
+- The main image is the first by `sortOrder`; "make main" just reorders. Deleting removes the row first, then the files; if the file delete fails, the result is an unused file, never a row that points at nothing.
+- The shop logo uses the same flow (`/api/settings/logo`) and is stored under its own settings key, outside the generic settings form, so it can only point at a file this flow has checked.
+- Images are never stored in Postgres.
+- **Content check (Phase 3).** On confirm, the server also reads the first 16 bytes of each stored file (a streamed read; the image is never downloaded whole) and accepts it only if they are a real WebP (`RIFF…WEBP`) or JPEG (`FF D8 FF`) signature matching the declared type. A file that is HTML, SVG or anything else with an image label is deleted and rejected.
+- **Abuse limits.** Upload URLs are rate-limited per user (60 per 10 minutes, product images and logo together).
+- **Clean-up of unused files.** Every path gets a `pending_file_cleanup` row *before* its upload URL is issued; confirming removes it. A file whose deletion fails is queued there too. `GET /api/cron/file-cleanup` runs daily (03:00 Sri Lanka time, `vercel.json`), deletes due files that no record uses, and is idempotent. It only runs with `Authorization: Bearer $CRON_SECRET` and refuses to run at all if `CRON_SECRET` isn't set.
+- **Timeouts.** Every Supabase call (auth and storage) is aborted after 10–15 s and answers `503` ("try again"), so a slow Supabase can't hold requests open.
 
 ## 9. Security checklist (applies to all phases)
 
 - Secrets live only in environment variables. `SUPABASE_SERVICE_ROLE_KEY` and `DATABASE_URL` are imported only from `server-only` modules, and nothing secret gets the `NEXT_PUBLIC_` prefix.
-- Every API route goes through `withApi()` (or `withPublicApi()` for login and reset), which handles auth, permissions, zod validation and error mapping. The unit test `route-guards.test.ts` fails if any handler is unwrapped.
+- Every API route goes through `withApi()` (or `withPublicApi()` for login and reset, `withCronApi()` for scheduled jobs), which handles auth, permissions, zod validation and error mapping. The unit test `route-guards.test.ts` fails if any handler is unwrapped.
 - **CSRF:** session cookies are `SameSite=Lax`, and `withApi` also rejects state-changing requests whose `Origin` header doesn't match the host.
 - **Baseline security headers** (frame denial, nosniff, referrer policy, HSTS) are set in `next.config.ts`. A full nonce-based CSP comes in Phase 8.
-- Writes that create documents (sales, purchases, payments, returns) require an `idempotencyKey` with a unique constraint, which protects against double clicks and network retries.
-- Rate limiting: Supabase Auth already rate-limits login and reset. Our own sensitive endpoints (user creation, password set, payments, voids) use a small **Postgres-backed fixed-window limiter** (`RateLimitBucket` table), so no Redis is needed.
+- Writes that create documents (adjustments now; sales, purchases, payments, returns later) require an `idempotencyKey` with a unique constraint, which protects against double clicks and network retries. A repeated submit returns the first result instead of an error.
+- Rate limiting: Supabase Auth already rate-limits login and reset. Our own sensitive endpoints (login, user admin, upload URLs, stock adjustments; payments and voids later) use a small **Postgres-backed fixed-window limiter** (`RateLimitBucket` table), so no Redis is needed.
 - The audit log is append-only and enforced by a database trigger. It records login, user and permission changes, product changes, documents, adjustments, payments and voids.
 - During development, audit writes can be switched off with `AUDIT_LOG_ENABLED=false` to save database space. `recordAudit()` then does nothing; services keep calling it, so turning it back on needs no code change. Anything other than exactly `"false"` keeps logging on, so a missing variable in production cannot disable the audit trail.
-- Uploads are validated server-side, use server-chosen object paths, and rely on bucket policies.
+- Uploads are validated server-side (size, declared type and the file's real first bytes), use server-chosen object paths, and rely on bucket limits.
 - Security headers (CSP, frame-ancestors, referrer-policy) are set in `next.config.ts` headers.
 
 ## 10. Money, quantities, time

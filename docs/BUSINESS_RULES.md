@@ -16,6 +16,8 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | STK-08 | A product is low stock when available (MAIN) quantity ≤ `reorderLevel`, and out of stock when it is 0. The default reorder level comes from settings. |
 | STK-09 | Inactive or archived products cannot be sold or purchased. Their history remains. |
 | STK-10 | Quantities must be whole numbers unless `allowFractionalQty` is set on the product. |
+| STK-11 | A product that still has stock (in any location) can't be archived. Adjust or sell it to zero first, or mark it inactive. Archived products can't be adjusted. *(added in Phase 3)* |
+| STK-12 | Only users with `products.view_cost` may type a unit cost (opening or found stock). For anyone else, stock comes in at the current average cost, else the product's purchase price. *(added in Phase 3)* |
 
 ## Purchases (PUR)
 

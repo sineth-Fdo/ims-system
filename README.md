@@ -3,7 +3,7 @@
 Stock, purchasing, point of sale and customer credit for a vehicle spare parts shop.
 Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Prisma 7 · Supabase (Postgres, Auth, Storage).
 
-**Status:** Phase 1 (Foundation) is complete. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+**Status:** Phases 1 (Foundation), 2 (Master data) and 3 (Inventory foundation) are complete. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
 | Document | What's in it |
 |---|---|
@@ -23,7 +23,7 @@ npx supabase start               # local Postgres + Auth + Storage + Mailpit in 
 npx supabase status              # prints the local URL and keys
 cp .env.example .env             # then fill in the publishable/secret keys from `supabase status`
 npm run db:deploy                # apply migrations
-npm run db:seed                  # roles, permissions, default branch, payment methods, first owner
+npm run db:seed                  # roles, permissions, branch, payment methods, vehicle makes, image bucket, first owner
 npm run dev                      # http://localhost:3000
 ```
 
@@ -61,6 +61,11 @@ See [.env.example](.env.example). Only `NEXT_PUBLIC_*` values reach the browser.
 `SUPABASE_SECRET_KEY` and the database URLs are server-only. Modules that use them import
 `server-only`, so bundling them for the browser fails the build.
 
+`CRON_SECRET`: a long random string (e.g. `openssl rand -hex 32`). Vercel sends it to the daily
+clean-up job (`/api/cron/file-cleanup`, scheduled in `vercel.json`). Without it the job refuses to run.
+
+`DATABASE_POOL_MAX` (optional): connections per server instance. Defaults to 2 on Vercel and 5 locally.
+
 `AUDIT_LOG_ENABLED`: set it to `"false"` to stop writing audit rows (development only, to save
 database space). Any other value, or leaving it unset, keeps audit logging on. The audit log page
 shows a warning while it is off. Integration tests always run with it on.
@@ -74,8 +79,9 @@ Full runbook arrives in Phase 8. The essentials:
    - Paste `supabase/templates/recovery.html` into Auth → Email Templates → Reset Password.
    - Use a Postgres 15+ database.
 2. **Vercel environment variables**
-   - `DATABASE_URL`: the **transaction pooler** URL (port 6543).
+   - `DATABASE_URL`: the **transaction pooler** URL (port 6543). The app logs a warning at start-up if a Supabase URL on another port is used.
    - `DIRECT_URL`: the direct/session URL (5432).
    - The Supabase URL and keys, and `NEXT_PUBLIC_APP_URL`.
+   - `CRON_SECRET` for the daily clean-up job (Vercel's Hobby plan allows daily cron jobs).
    - Do **not** set `AUDIT_LOG_ENABLED=false` in production. Leave it unset or `"true"`.
 3. **Migrations** run as a deliberate step, not on every build: `npm run db:deploy`, then `npm run db:seed` (first deploy only creates the owner).

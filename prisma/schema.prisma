@@ -40,6 +40,15 @@ model UserProfile {
   auditLogs       AuditLog[]
   settingsUpdated SystemSetting[]
 
+  productsCreated       Product[]              @relation("ProductCreatedBy")
+  productImagesUploaded ProductImage[]
+  fitmentsCreated       VehicleCompatibility[]
+  suppliersCreated      Supplier[]
+  customersCreated      Customer[]
+
+  stockTransactions StockTransaction[]
+  stockAdjustments  StockAdjustment[]
+
   @@index([roleId])
   @@map("user_profile")
 }
@@ -123,6 +132,11 @@ model InventoryLocation {
   updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  inventoryLevels   InventoryLevel[]
+  stockTransactions StockTransaction[]
+  adjustmentsFrom   StockAdjustment[]  @relation("AdjustmentLocation")
+  adjustmentsTo     StockAdjustment[]  @relation("AdjustmentToLocation")
 
   @@unique([branchId, code])
   @@map("inventory_location")
@@ -213,4 +227,470 @@ model RateLimitBucket {
   @@id([key, windowStart])
   @@index([windowStart])
   @@map("rate_limit_bucket")
+}
+
+/// Storage files that may be unused: upload URLs handed out but not yet confirmed, and files
+/// whose deletion failed. A daily job deletes each file once `dueAt` has passed, unless a
+/// record now uses it (docs/ARCHITECTURE.md §8).
+model PendingFileCleanup {
+  path      String            @id
+  reason    FileCleanupReason
+  dueAt     DateTime          @map("due_at") @db.Timestamptz(6)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([dueAt])
+  @@map("pending_file_cleanup")
+}
+
+enum FileCleanupReason {
+  UNCONFIRMED_UPLOAD
+  DELETE_FAILED
+}
+
+// ───────────────────────────── Catalog ─────────────────────────────
+
+/// Two-level tree (category → subcategory), enforced by the service.
+model Category {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parentId    String?  @map("parent_id") @db.Uuid
+  name        String
+  /// Lower-case path, e.g. "engine/filters". Unique, so names can't repeat under one parent.
+  slug        String   @unique
+  description String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+  @@map("category")
+}
+
+model Brand {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String
+  /// Lower-cased name: makes "Denso" and "DENSO" the same brand.
+  normalizedName String   @unique @map("normalized_name")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  products Product[]
+
+  @@map("brand")
+}
+
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+}
+
+/// A sellable part. There is deliberately NO stock column: stock lives in the inventory tables (Phase 3).
+model Product {
+  id                     String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Shop's own code, upper-case.
+  sku                    String        @unique
+  /// Reserved for barcode scanning (later).
+  barcode                String?       @unique
+  name                   String
+  description            String?
+  categoryId             String?       @map("category_id") @db.Uuid
+  brandId                String?       @map("brand_id") @db.Uuid
+  /// As printed on the part.
+  manufacturerPartNumber String?       @map("manufacturer_part_number")
+  /// Upper-case, letters and digits only, for matching ("90915-YZZE1" → "90915YZZE1").
+  mpnNormalized          String?       @map("mpn_normalized")
+  unit                   String        @default("pcs")
+  allowFractionalQty     Boolean       @default(false) @map("allow_fractional_qty")
+  sellingPrice           Decimal       @map("selling_price") @db.Decimal(14, 2)
+  /// Reference / last purchase price only. Never used for profit (that uses weighted average cost).
+  purchasePrice          Decimal?      @map("purchase_price") @db.Decimal(14, 2)
+  reorderLevel           Decimal       @default(0) @map("reorder_level") @db.Decimal(12, 3)
+  status                 ProductStatus @default(ACTIVE)
+  archivedAt             DateTime?     @map("archived_at") @db.Timestamptz(6)
+  createdById            String?       @map("created_by_id") @db.Uuid
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  category    Category?              @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand       Brand?                 @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  createdBy   UserProfile?           @relation("ProductCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  partNumbers ProductPartNumber[]
+  images      ProductImage[]
+  fitments    VehicleCompatibility[]
+
+  inventoryLevels   InventoryLevel[]
+  stockTransactions StockTransaction[]
+  adjustmentItems   StockAdjustmentItem[]
+
+  /// The same part number twice for one brand is a duplicate. NULL brand or number never clash.
+  @@unique([brandId, mpnNormalized])
+  @@index([categoryId])
+  @@index([status, archivedAt])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_name_trgm_idx")
+  @@index([sku(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_sku_trgm_idx")
+  @@index([mpnNormalized(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_mpn_trgm_idx")
+  @@map("product")
+}
+
+enum PartNumberType {
+  OEM
+  ALTERNATE
+  SUPERSEDED
+}
+
+/// Cross-reference numbers (OEM, alternate, superseded), so one search finds every equivalent part.
+model ProductPartNumber {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId  String         @map("product_id") @db.Uuid
+  partNumber String         @map("part_number")
+  normalized String
+  type       PartNumberType
+  /// Where the number comes from, e.g. "Toyota".
+  source     String?
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, normalized])
+  @@index([normalized(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_part_number_trgm_idx")
+  @@map("product_part_number")
+}
+
+/// Image metadata. The files live in Supabase Storage; the first image (lowest sortOrder) is the main one.
+model ProductImage {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  storagePath  String   @unique @map("storage_path")
+  thumbPath    String   @unique @map("thumb_path")
+  mimeType     String   @map("mime_type")
+  sizeBytes    Int      @map("size_bytes")
+  width        Int?
+  height       Int?
+  altText      String?  @map("alt_text")
+  sortOrder    Int      @default(0) @map("sort_order")
+  uploadedById String?  @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product    Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  uploadedBy UserProfile? @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([productId, sortOrder])
+  @@map("product_image")
+}
+
+// ───────────────────────────── Vehicle compatibility ─────────────────────────────
+
+enum FuelType {
+  PETROL
+  DIESEL
+  HYBRID
+  ELECTRIC
+  LPG
+  OTHER
+}
+
+enum Transmission {
+  MANUAL
+  AUTOMATIC
+  CVT
+  OTHER
+}
+
+/// Where on the vehicle a part fits. ANY = position doesn't matter (e.g. an oil filter).
+enum FitmentPosition {
+  ANY
+  FRONT
+  REAR
+  LEFT
+  RIGHT
+  FRONT_LEFT
+  FRONT_RIGHT
+  REAR_LEFT
+  REAR_RIGHT
+}
+
+model VehicleMake {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String
+  normalizedName String   @unique @map("normalized_name")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  models VehicleModel[]
+
+  @@map("vehicle_make")
+}
+
+model VehicleModel {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  makeId         String   @map("make_id") @db.Uuid
+  name           String
+  normalizedName String   @map("normalized_name")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  make     VehicleMake @relation(fields: [makeId], references: [id], onDelete: Restrict)
+  vehicles Vehicle[]
+
+  @@unique([makeId, normalizedName])
+  @@map("vehicle_model")
+}
+
+/// Engines are shared across models (the 1NZ-FE is in the Axio, Vitz and Premio).
+model VehicleEngine {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Upper-case engine code, e.g. "1NZ-FE".
+  code       String    @unique
+  capacityCc Int?      @map("capacity_cc")
+  fuelType   FuelType? @map("fuel_type")
+  notes      String?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  vehicles Vehicle[]
+
+  @@map("vehicle_engine")
+}
+
+/// A concrete variant: model + years (+ chassis code, engine, fuel, transmission).
+model Vehicle {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  modelId      String        @map("model_id") @db.Uuid
+  generation   String?
+  /// e.g. "NZE161", common for Japanese imports in Sri Lanka.
+  chassisCode  String?       @map("chassis_code")
+  yearFrom     Int           @map("year_from")
+  /// NULL = still produced.
+  yearTo       Int?          @map("year_to")
+  engineId     String?       @map("engine_id") @db.Uuid
+  fuelType     FuelType?     @map("fuel_type")
+  transmission Transmission?
+  notes        String?
+  isActive     Boolean       @default(true) @map("is_active")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  model    VehicleModel           @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  engine   VehicleEngine?         @relation(fields: [engineId], references: [id], onDelete: Restrict)
+  fitments VehicleCompatibility[]
+
+  @@index([modelId, yearFrom, yearTo])
+  @@index([engineId])
+  @@map("vehicle")
+}
+
+/// "This part fits this vehicle (at this position)."
+model VehicleCompatibility {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId   String          @map("product_id") @db.Uuid
+  vehicleId   String          @map("vehicle_id") @db.Uuid
+  position    FitmentPosition @default(ANY)
+  notes       String?
+  createdById String?         @map("created_by_id") @db.Uuid
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product   Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  vehicle   Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([productId, vehicleId, position])
+  @@index([vehicleId])
+  @@map("vehicle_compatibility")
+}
+
+// ───────────────────────────── Parties ─────────────────────────────
+
+model Supplier {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Generated: SUP-0001.
+  code             String   @unique
+  name             String
+  contactPerson    String?  @map("contact_person")
+  phone            String?
+  email            String?
+  address          String?
+  paymentTermsDays Int?     @map("payment_terms_days")
+  notes            String?
+  isActive         Boolean  @default(true) @map("is_active")
+  createdById      String?  @map("created_by_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "supplier_name_trgm_idx")
+  @@map("supplier")
+}
+
+/// There is NO balance column: balances are derived from the customer ledger (Phase 6).
+model Customer {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Generated: CUS-0001.
+  code        String   @unique
+  name        String
+  phone       String?
+  email       String?
+  address     String?
+  /// NULL = no credit allowed. Enforced from Phase 6.
+  creditLimit Decimal? @map("credit_limit") @db.Decimal(14, 2)
+  creditDays  Int?     @map("credit_days")
+  notes       String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([phone])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "customer_name_trgm_idx")
+  @@map("customer")
+}
+
+// ───────────────────────────── Inventory ─────────────────────────────
+
+/// Stock of one product at one location (docs/DATABASE_DESIGN.md §3.6). A running total of the
+/// ledger: it changes only in the same transaction as a StockTransaction row, and only through
+/// repositories/inventory.repository.ts. CHECK (quantity >= 0) in migration SQL.
+model InventoryLevel {
+  productId   String   @map("product_id") @db.Uuid
+  locationId  String   @map("location_id") @db.Uuid
+  quantity    Decimal  @default(0) @db.Decimal(12, 3)
+  /// Weighted average cost per unit at this location. Kept when the quantity reaches 0.
+  averageCost Decimal  @default(0) @map("average_cost") @db.Decimal(14, 4)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  product  Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@id([productId, locationId])
+  @@index([locationId])
+  @@map("inventory_level")
+}
+
+enum StockTransactionType {
+  OPENING
+  PURCHASE_RECEIPT
+  SALE
+  SALE_RETURN
+  PURCHASE_RETURN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  DAMAGE_OUT
+  DAMAGE_IN
+  WRITE_OFF
+  SALE_VOID
+  TRANSFER_OUT
+  TRANSFER_IN
+}
+
+/// The stock ledger: one row per change of one product at one location. Append-only (trigger).
+/// The id is a bigint sequence so rows written in one transaction (same created_at) keep their order.
+model StockTransaction {
+  id                    BigInt               @id @default(autoincrement())
+  productId             String               @map("product_id") @db.Uuid
+  locationId            String               @map("location_id") @db.Uuid
+  type                  StockTransactionType
+  /// Signed: + in, − out. Never 0.
+  quantityChange        Decimal              @map("quantity_change") @db.Decimal(12, 3)
+  /// Quantity at this location right after this movement.
+  quantityAfter         Decimal              @map("quantity_after") @db.Decimal(12, 3)
+  /// Cost per unit of this movement (incoming cost, or the average cost it left at).
+  unitCost              Decimal              @map("unit_cost") @db.Decimal(14, 4)
+  /// quantityChange × unitCost, rounded to 2 decimals (same sign as quantityChange).
+  totalCost             Decimal              @map("total_cost") @db.Decimal(14, 2)
+  averageCostAfter      Decimal              @map("average_cost_after") @db.Decimal(14, 4)
+  /// Source document line. Exactly one source column is set (CHECK); later phases add
+  /// purchase, sale and return lines.
+  stockAdjustmentItemId String?              @map("stock_adjustment_item_id") @db.Uuid
+  reversalOfId          BigInt?              @map("reversal_of_id")
+  reason                String?
+  createdById           String               @map("created_by_id") @db.Uuid
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product             Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location            InventoryLocation    @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  stockAdjustmentItem StockAdjustmentItem? @relation(fields: [stockAdjustmentItemId], references: [id], onDelete: Restrict)
+  reversalOf          StockTransaction?    @relation("StockReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversals           StockTransaction[]   @relation("StockReversal")
+  createdBy           UserProfile          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([productId, id])
+  @@index([locationId, createdAt])
+  @@index([type, createdAt])
+  @@index([createdAt])
+  @@index([stockAdjustmentItemId])
+  @@map("stock_transaction")
+}
+
+enum StockAdjustmentType {
+  /// Stock the shop already had when it started using the system.
+  OPENING
+  /// A physical count: the user enters what is on the shelf; the difference is posted.
+  COUNT_CORRECTION
+  /// Moved from the sellable location to the damaged location.
+  DAMAGE
+  /// Lost or stolen: stock out of the sellable location.
+  MISSING
+  /// Found stock that was not recorded: stock in.
+  FOUND
+  /// Damaged stock thrown away: stock out of the damaged location.
+  WRITE_OFF
+}
+
+/// A stock adjustment document (ADJ-…). Posted immediately; never edited or deleted.
+/// Mistakes are fixed by posting another adjustment.
+model StockAdjustment {
+  id               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adjustmentNumber String              @unique @map("adjustment_number")
+  type             StockAdjustmentType
+  /// Where stock is counted, added or removed. For DAMAGE, the location it leaves.
+  locationId       String              @map("location_id") @db.Uuid
+  /// For DAMAGE only: the damaged-goods location it moves to.
+  toLocationId     String?             @map("to_location_id") @db.Uuid
+  reason           String
+  notes            String?
+  /// Sent by the form; a repeated submit with the same key returns the first result.
+  idempotencyKey   String              @unique @map("idempotency_key") @db.Uuid
+  createdById      String              @map("created_by_id") @db.Uuid
+  postedAt         DateTime            @default(now()) @map("posted_at") @db.Timestamptz(6)
+
+  location   InventoryLocation     @relation("AdjustmentLocation", fields: [locationId], references: [id], onDelete: Restrict)
+  toLocation InventoryLocation?    @relation("AdjustmentToLocation", fields: [toLocationId], references: [id], onDelete: Restrict)
+  createdBy  UserProfile           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items      StockAdjustmentItem[]
+
+  @@index([postedAt])
+  @@index([type, postedAt])
+  @@map("stock_adjustment")
+}
+
+model StockAdjustmentItem {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adjustmentId    String   @map("adjustment_id") @db.Uuid
+  productId       String   @map("product_id") @db.Uuid
+  /// Signed change at `location` (for DAMAGE: negative, the amount moved out).
+  quantityChange  Decimal  @map("quantity_change") @db.Decimal(12, 3)
+  /// Quantity on record just before posting (what the count was compared with).
+  quantityBefore  Decimal  @map("quantity_before") @db.Decimal(12, 3)
+  /// COUNT_CORRECTION only: the quantity the user counted.
+  countedQuantity Decimal? @map("counted_quantity") @db.Decimal(12, 3)
+  unitCost        Decimal  @map("unit_cost") @db.Decimal(14, 4)
+  reason          String?
+
+  adjustment   StockAdjustment    @relation(fields: [adjustmentId], references: [id], onDelete: Restrict)
+  product      Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  transactions StockTransaction[]
+
+  @@unique([adjustmentId, productId])
+  @@index([productId])
+  @@map("stock_adjustment_item")
 }

@@ -1,7 +1,7 @@
 # Project Overview — Vehicle Spare Parts Inventory Management System
 
-> Status: **Phase 1 (Foundation) complete.** Next: Phase 2 (Master data).
-> Last updated: 2026-12-04
+> Status: **Phase 3 (Inventory foundation) complete.** Next: Phase 4 (Purchases).
+> Last updated: 2026-12-08
 
 ## 1. Purpose
 

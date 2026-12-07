@@ -1,4 +1,22 @@
-import { LayoutDashboardIcon, UsersIcon, ShieldCheckIcon, SettingsIcon, ScrollTextIcon, type LucideIcon } from "lucide-react";
+import {
+  LayoutDashboardIcon,
+  UsersIcon,
+  ShieldCheckIcon,
+  SettingsIcon,
+  ScrollTextIcon,
+  PackageIcon,
+  FolderTreeIcon,
+  TagIcon,
+  CarIcon,
+  SearchCheckIcon,
+  TruckIcon,
+  ContactIcon,
+  WarehouseIcon,
+  ClipboardListIcon,
+  HistoryIcon,
+  PackagePlusIcon,
+  type LucideIcon,
+} from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions/keys";
 
 /**
@@ -13,6 +31,32 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Overview",
     items: [{ title: "Dashboard", href: "/dashboard", icon: LayoutDashboardIcon }],
+  },
+  {
+    label: "Catalog",
+    items: [
+      { title: "Products", href: "/products", icon: PackageIcon, permission: "products.view" },
+      { title: "Find parts by vehicle", href: "/vehicles/find-parts", icon: SearchCheckIcon, permission: "products.view" },
+      { title: "Categories", href: "/products/categories", icon: FolderTreeIcon, permission: "products.view" },
+      { title: "Brands", href: "/products/brands", icon: TagIcon, permission: "products.view" },
+      { title: "Vehicles", href: "/vehicles", icon: CarIcon, permission: "products.view" },
+    ],
+  },
+  {
+    label: "Inventory",
+    items: [
+      { title: "Stock levels", href: "/inventory", icon: WarehouseIcon, permission: "inventory.view" },
+      { title: "Adjustments", href: "/inventory/adjustments", icon: ClipboardListIcon, permission: "inventory.view" },
+      { title: "Stock movements", href: "/inventory/movements", icon: HistoryIcon, permission: "inventory.view" },
+      { title: "Opening stock", href: "/inventory/opening-stock", icon: PackagePlusIcon, permission: "inventory.adjust" },
+    ],
+  },
+  {
+    label: "Contacts",
+    items: [
+      { title: "Customers", href: "/customers", icon: ContactIcon, permission: "customers.view" },
+      { title: "Suppliers", href: "/suppliers", icon: TruckIcon, permission: "suppliers.view" },
+    ],
   },
   {
     label: "Administration",
@@ -33,4 +77,17 @@ export const SEGMENT_LABELS: Record<string, string> = {
   settings: "Settings",
   "audit-logs": "Audit log",
   profile: "My profile",
+  products: "Products",
+  categories: "Categories",
+  brands: "Brands",
+  new: "New",
+  edit: "Edit",
+  vehicles: "Vehicles",
+  "find-parts": "Find parts",
+  suppliers: "Suppliers",
+  customers: "Customers",
+  inventory: "Inventory",
+  adjustments: "Adjustments",
+  movements: "Stock movements",
+  "opening-stock": "Opening stock",
 };

@@ -1,9 +1,11 @@
 import "server-only";
+import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { getCurrentUser } from "@/lib/auth/session";
 import { requestMetaFrom, type RequestMeta, type ServiceContext } from "@/lib/context";
+import { classifyDbError } from "@/lib/db-errors";
 import { AppError, ForbiddenError, UnauthorizedError, zodToValidationError } from "@/lib/errors";
 import { requirePermission, type PermissionKey } from "@/lib/permissions";
 
@@ -60,6 +62,33 @@ export function withPublicApi<P extends RouteParams = RouteParams>(handler: (arg
   };
 }
 
+/**
+ * Scheduled jobs (Vercel Cron). Vercel calls the path with `Authorization: Bearer <CRON_SECRET>`;
+ * anything else gets 401. If CRON_SECRET is not configured, the job refuses to run at all.
+ */
+export function withCronApi(handler: (args: { req: NextRequest; meta: RequestMeta }) => Promise<unknown>) {
+  return async (req: NextRequest): Promise<Response> => {
+    const meta = requestMetaFrom(req.headers);
+    try {
+      assertCronSecret(req);
+      return toResponse(await handler({ req, meta }), meta);
+    } catch (error) {
+      return errorResponse(error, meta);
+    }
+  };
+}
+
+function assertCronSecret(req: NextRequest): void {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || secret.length < 16) {
+    throw new AppError(503, "CRON_NOT_CONFIGURED", "Scheduled jobs are disabled: CRON_SECRET is not set (at least 16 characters).");
+  }
+  const given = Buffer.from(req.headers.get("authorization") ?? "");
+  const expected = Buffer.from(`Bearer ${secret}`);
+  // Constant-time comparison, so response timing doesn't reveal how much of the secret matched.
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new UnauthorizedError();
+}
+
 /** Return this from a handler to choose the status code (e.g. 201 Created). */
 export class ApiResult<T> {
   constructor(
@@ -100,10 +129,10 @@ export function serialize(value: unknown): unknown {
 export function errorResponse(error: unknown, meta: RequestMeta): Response {
   const appError = toAppError(error);
   if (appError.status >= 500) {
-    console.error(`[api] ${meta.requestId} unhandled error`, error);
+    console.error(`[api] ${meta.requestId} ${appError.code}`, error);
   }
   const headers: Record<string, string> = { "x-request-id": meta.requestId, "cache-control": "no-store" };
-  if (appError.code === "RATE_LIMITED" && appError.details?.retryAfterSeconds) {
+  if (appError.details?.retryAfterSeconds) {
     headers["retry-after"] = String(appError.details.retryAfterSeconds);
   }
   return Response.json(
@@ -112,9 +141,19 @@ export function errorResponse(error: unknown, meta: RequestMeta): Response {
   );
 }
 
-function toAppError(error: unknown): AppError {
+export function toAppError(error: unknown): AppError {
   if (error instanceof AppError) return error;
   if (error instanceof z.ZodError) return zodToValidationError(error);
+  switch (classifyDbError(error)) {
+    case "unavailable":
+      return new AppError(503, "SERVICE_UNAVAILABLE", "The database is busy or unreachable right now. Nothing was saved. Please try again in a moment.", {
+        retryAfterSeconds: 5,
+      });
+    case "write_conflict":
+      return new AppError(409, "WRITE_CONFLICT", "Someone else changed the same records at the same time. Nothing was saved. Please try again.");
+    case "negative_stock":
+      return new AppError(422, "INSUFFICIENT_STOCK", "There is not enough stock for this change. Nothing was saved.");
+  }
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     switch (error.code) {
       case "P2002": {
