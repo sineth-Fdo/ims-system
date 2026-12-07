@@ -3,6 +3,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied } from "@/components/shared/states";
 import { PaymentMethodsCard } from "@/components/settings/payment-methods";
+import { LogoCard } from "@/components/settings/logo-card";
 import {
   InventoryRulesForm,
   LocalizationForm,
@@ -15,6 +16,7 @@ import { can } from "@/lib/permissions";
 import { localYear } from "@/lib/dates";
 import { getAllSettings } from "@/services/settings.service";
 import { listPaymentMethods } from "@/services/payment-method.service";
+import { getShopLogoPath } from "@/services/shop-logo.service";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -22,7 +24,11 @@ export default async function SettingsPage() {
   const user = await requirePageUser();
   if (!can(user, "settings.view")) return <AccessDenied />;
 
-  const [settings, methods] = await Promise.all([getAllSettings(), listPaymentMethods(user, { includeInactive: true })]);
+  const [settings, methods, logoPath] = await Promise.all([
+    getAllSettings(),
+    listPaymentMethods(user, { includeInactive: true }),
+    getShopLogoPath(),
+  ]);
   const readOnly = !can(user, "settings.manage");
 
   return (
@@ -40,6 +46,7 @@ export default async function SettingsPage() {
         </TabsList>
         <TabsContent value="shop" className="space-y-4">
           <ShopProfileForm value={settings["shop.profile"]} readOnly={readOnly} />
+          <LogoCard logoPath={logoPath} readOnly={readOnly} />
           <LocalizationForm value={settings.localization} readOnly={readOnly} />
         </TabsContent>
         <TabsContent value="numbering">

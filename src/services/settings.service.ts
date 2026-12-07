@@ -34,7 +34,7 @@ export async function getAllSettings(db: Db = prisma): Promise<AllSettings> {
 }
 
 export async function getSetting<K extends SettingKey>(key: K, db: Db = prisma): Promise<SettingValue<K>> {
-  const row = await db.systemSetting.findUnique({ where: { key } });
+  const row = await db.systemSetting.findUnique({ where: { key: key as string } });
   return mergeWithDefaults(key, row?.value);
 }
 

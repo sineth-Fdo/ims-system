@@ -10,7 +10,7 @@ import type { AuthUser } from "@/lib/auth/session";
 const getCurrentUser = vi.fn<() => Promise<AuthUser | null>>();
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: () => getCurrentUser() }));
 
-const { withApi, parseBody, created } = await import("@/lib/api/handler");
+const { withApi, withCronApi, parseBody, created } = await import("@/lib/api/handler");
 
 const cashier: AuthUser = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -126,5 +126,53 @@ describe("withApi", () => {
     expect(JSON.stringify(body)).not.toContain("secret");
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it("answers 503 with Retry-After when the database is unreachable, and 409 on a deadlock", async () => {
+    getCurrentUser.mockResolvedValue(cashier);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const down = withApi({}, async () => {
+      throw new Prisma.PrismaClientKnownRequestError("Can't reach database server", { code: "P1001", clientVersion: "7" });
+    });
+    const r1 = await down(req("GET"), route);
+    expect(r1.status).toBe(503);
+    expect(r1.headers.get("retry-after")).toBe("5");
+    expect((await json(r1)).error?.code).toBe("SERVICE_UNAVAILABLE");
+
+    const deadlock = withApi({}, async () => {
+      throw new Prisma.PrismaClientKnownRequestError("Raw query failed", {
+        code: "P2010",
+        clientVersion: "7",
+        meta: { driverAdapterError: { cause: { kind: "TransactionWriteConflict", originalCode: "40P01" } } },
+      });
+    });
+    const r2 = await deadlock(req("GET"), route);
+    expect(r2.status).toBe(409);
+    expect((await json(r2)).error?.code).toBe("WRITE_CONFLICT");
+    spy.mockRestore();
+  });
+});
+
+describe("withCronApi", () => {
+  const job = withCronApi(async () => ({ ran: true }));
+  const cronReq = (auth?: string) =>
+    new NextRequest("http://shop.local/api/cron/x", { headers: auth ? { authorization: auth } : {} });
+
+  it("refuses to run when CRON_SECRET is not configured", async () => {
+    vi.stubEnv("CRON_SECRET", "");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await job(cronReq("Bearer anything"))).status).toBe(503);
+    spy.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  it("runs only with the exact bearer secret", async () => {
+    vi.stubEnv("CRON_SECRET", "a-long-random-cron-secret");
+    expect((await job(cronReq())).status).toBe(401);
+    expect((await job(cronReq("Bearer a-long-random-cron-secreX"))).status).toBe(401);
+    const ok = await job(cronReq("Bearer a-long-random-cron-secret"));
+    expect(ok.status).toBe(200);
+    expect((await json(ok)).data).toEqual({ ran: true });
+    vi.unstubAllEnvs();
   });
 });

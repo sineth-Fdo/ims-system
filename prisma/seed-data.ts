@@ -7,6 +7,9 @@
 import type { PrismaClient } from "../src/generated/prisma/client";
 import { PERMISSIONS, ALL_PERMISSION_KEYS } from "../src/lib/permissions/keys";
 import { SYSTEM_ROLES, OWNER_ROLE_KEY, type SystemRoleKey } from "../src/lib/permissions/roles";
+import { normalizeName } from "../src/lib/catalog/normalize";
+
+export const STARTER_VEHICLE_MAKES = ["Toyota", "Nissan", "Honda", "Suzuki", "Mitsubishi", "Mazda", "Micro", "Bajaj", "TVS", "Hero", "Tata"];
 
 export async function seedReferenceData(prisma: PrismaClient) {
   // 1. Permissions: mirror the code-defined list exactly.
@@ -58,6 +61,11 @@ export async function seedReferenceData(prisma: PrismaClient) {
   ];
   for (const m of methods) {
     await prisma.paymentMethod.upsert({ where: { code: m.code }, create: m, update: {} });
+  }
+
+  // 5. Starter vehicle makes. Created only if missing; renamed or deactivated makes are left alone.
+  for (const name of STARTER_VEHICLE_MAKES) {
+    await prisma.vehicleMake.upsert({ where: { normalizedName: normalizeName(name) }, create: { name, normalizedName: normalizeName(name) }, update: {} });
   }
 
   return { removedPermissions: removed.count };

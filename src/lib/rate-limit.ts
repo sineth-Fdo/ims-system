@@ -13,6 +13,10 @@ export const RATE_LIMITS = {
   login: { limit: 10, windowSeconds: 300 },
   passwordReset: { limit: 5, windowSeconds: 900 },
   userAdmin: { limit: 30, windowSeconds: 300 },
+  /** Upload URLs (product images and logo), per user: 60 per 10 minutes is far above real use. */
+  imageUpload: { limit: 60, windowSeconds: 600 },
+  /** Posted stock adjustments, per user. A stock count posts one adjustment for many lines. */
+  stockAdjustment: { limit: 60, windowSeconds: 300 },
 } satisfies Record<string, RateLimitRule>;
 
 export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {

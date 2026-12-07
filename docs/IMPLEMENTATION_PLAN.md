@@ -42,7 +42,27 @@ The five documents in `docs/`. No code changes.
 **Tests:** permission resolution, `withApi` (401/403/422 paths), inactive user rejection, last-owner protection, money rounding.
 **Exit:** the owner can log in, create a cashier, and the cashier is blocked from `/users` and from `/api/users` (403).
 
-## Phase 2: Master data
+## Phase 2: Master data ✅ (completed 2026-12-08)
+
+**Delivered**
+- Migration `master_data`: 12 tables, 5 enums, `pg_trgm` (in the `extensions` schema) with trigram indexes on product name/SKU/part numbers and supplier/customer names, CHECKs (non-negative prices and limits, upper-case SKU and engine codes, valid year ranges, a category can't be its own parent), and RLS on every new table.
+- Storage: one public-read bucket with no write policies (`public-images`, created by the seed), browser-side resize to WebP with thumbnails, signed upload URLs, server-checked confirm. Shop logo upload in Settings, shown in the sidebar.
+- Categories (2 levels) and brands, with delete only when unused.
+- Products: create/edit/archive/restore, generated or typed SKU, word-by-word search across name, SKU, brand and every part number, category/brand/status filters, sorting, pagination. Same part number on the same brand is blocked; on another brand it needs confirmation. Purchase price hidden from (and not editable by) users without `products.view_cost`.
+- Cross-reference part numbers (OEM / alternate / superseded), up to 8 images per product with ordering and main image, and a "fits vehicles" editor.
+- Vehicles: makes (11 common makes seeded), models, shared engines, variants with years / chassis code / engine / fuel / transmission. "Find parts by vehicle" by make, model, year, engine or exact version.
+- Suppliers and customers: generated codes, search, detail pages, phone numbers stored without spaces or dashes, warning when two customers share a phone number.
+- Tests: 99 unit + 53 integration. End-to-end against local Supabase: 60 API/page checks, plus a real headless-Chrome upload (a 9.9 MB PNG was stored as a 121 KB WebP).
+
+**Changes from the original plan**
+- Bucket named `public-images` (product images and the logo), not `product-images`.
+- No `isPrimary` column: the first image is the main one. Thumbnails are stored next to each image.
+- Fitment `position` is a non-null enum with `ANY`, and brand/make/model names use stored normalized columns, so every uniqueness rule is a plain index Prisma can manage.
+- Upload URLs live under the product (`/api/products/{id}/images/upload-url`) rather than a generic `/api/uploads` route.
+- Customer and supplier history tabs are not shown until the phases that fill them (4 and 6).
+- By default only the owner and manager see purchase prices. The stock manager role does not have `products.view_cost`; the owner can grant it under Roles & permissions.
+
+**Original Phase 2 scope**
 - `pg_trgm` extension + trigram indexes; Supabase Storage bucket and policies; shop logo upload.
 - Categories (2-level tree), brands.
 - Products: CRUD, archive, search (name/SKU/part number, trigram), filters, sort and pagination, duplicate SKU/MPN handling, alternate/OEM part numbers.
@@ -51,7 +71,30 @@ The five documents in `docs/`. No code changes.
 - Suppliers and customers: CRUD, search, detail pages. History tabs are filled in by later phases.
 - **Tests:** product validation, SKU uniqueness, MPN normalization/duplicates, compatibility year-range search.
 
-## Phase 3: Inventory foundation
+## Phase 3: Inventory foundation ✅ (completed 2026-12-08)
+
+**Delivered**
+- Migration `inventory_foundation`: `inventory_level` (CHECK quantity ≥ 0), `stock_transaction` (append-only ledger, bigint id so rows keep their order), `stock_adjustment` + `stock_adjustment_item` (both append-only), `pending_file_cleanup`, with CHECKs (non-zero changes, non-negative costs, exactly one source per ledger row, DAMAGE needs a target location) and RLS.
+- `repositories/inventory.repository.ts`: `applyMovement()` is the only code that changes stock. One atomic SQL statement updates the level (weighted average cost on the way in; `WHERE quantity >= q` on the way out) and one ledger row is written. Also the reconciliation query.
+- Adjustments, posted at once with an ADJ number: opening stock, stock count (enter what is on the shelf; only differences are posted), damaged (a move to the damaged location at the same cost), missing, found, write-off (from damaged stock). Each needs a reason. A repeated submit returns the first result (idempotency key + an advisory lock).
+- Opening stock: per product (from the product page) and in bulk (a grid of every product with no stock history, 50 per page). Allowed once per product, before any other movement.
+- Pages: stock levels (sellable and damaged quantity, reorder level, status, average cost and value for cost-permitted users; filters for low, out of stock and damaged), adjustments list and detail, new adjustment form with product search, stock movements (the whole ledger, or one product's stock card), product page "Stock" tab, "In stock" in the products list and in find-parts, dashboard cards, Inventory menu, and a "Stock check" button that runs the reconciliation.
+- Hardening done in this phase:
+  - Database errors: unreachable / pool full → `503` with `Retry-After`; deadlock → `409 WRITE_CONFLICT`; the negative-stock CHECK → `422 INSUFFICIENT_STOCK`. Read queries retry twice automatically; whole adjustment transactions retry on deadlocks. Pool size defaults to 2 on Vercel, a 10 s connection wait limit, and a start-up warning if production isn't using the transaction pooler.
+  - Every Supabase call (auth, storage) has a timeout (10–15 s).
+  - Image uploads: the server reads the first bytes of each stored file and rejects anything that isn't really WebP/JPEG; upload URLs are rate-limited (60 per user per 10 minutes); adjustments too (60 per 5 minutes).
+  - Clean-up job for unused image files (moved here from Phase 8): `GET /api/cron/file-cleanup`, daily via `vercel.json`, protected by `CRON_SECRET`.
+  - A product that still has stock can't be archived.
+- Tests: 115 unit + 84 integration = 199 (including 12 parallel requests for 5 units → exactly 5 succeed, reconciliation after every scenario, append-only triggers, idempotent double submit). End-to-end against local Supabase: 36 API/page checks (including the content check against real Storage) and a headless-Chrome run of the adjustment, opening-stock and stock screens.
+
+**Changes from the original plan**
+- CSV import of products and opening stock (Q7) is **not built**, at your request. The bulk opening-stock grid covers manual entry; CSV can be added later.
+- No `approvedById` on adjustments: there is no approval step (users with `inventory.adjust` post directly).
+- Added `toLocationId`, `idempotencyKey` on adjustments and `quantityBefore` / `countedQuantity` on their lines, so a count shows what the system expected and what was counted.
+- Stock counts and "missing" apply to the sellable location; damaged stock is corrected with a write-off. There is no "move back from damaged" type yet.
+- Who may enter costs: only users with `products.view_cost`. For others (the stock manager by default), stock comes in at the current average cost, else the product's purchase price.
+
+**Original Phase 3 scope**
 - InventoryLevel, StockTransaction and StockAdjustment(+Item) migrations.
 - `inventory.repository.ts`: atomic increase (with WAC), atomic decrease, move between locations, reconciliation query.
 - Opening stock entry (per product and bulk), adjustments (count correction, missing, found, damage move, write-off).
@@ -89,6 +132,7 @@ The five documents in `docs/`. No code changes.
 ## Phase 8: Hardening & production readiness
 - Permission audit of every route (an automated test enumerates the route handlers and checks that each one uses `withApi`).
 - Audit log viewer (owner). ✅ Done in Phase 1.
+- Clean-up job for uploaded images that were never confirmed. ✅ Done in Phase 3.
 - **Turn audit logging back on:** remove `AUDIT_LOG_ENABLED=false` from every environment (or set `"true"`), then check that a login creates an `auth.login` row.
 - Rate limits on sensitive endpoints, security headers, upload review.
 - Index review with `EXPLAIN` on generated volume (e.g. 20k products, 200k sales lines).
@@ -113,7 +157,7 @@ The five documents in `docs/`. No code changes.
 | Supavisor transaction pooler + Prisma | Use the pooled URL at runtime and the direct URL for migrations. The pg adapter avoids named prepared statements. Integration tests run with the same settings |
 | Serverless cold starts and connection limits on Vercel | Singleton Prisma client, pooler, small pool size per function |
 | Stock/money corruption from bugs | DB CHECKs, append-only triggers, reconciliation tests, idempotency keys |
-| Data entry at scale (initial catalog and opening stock) | CSV import for products and opening stock (proposed for Phase 3 if wanted, see Q7) |
+| Data entry at scale (initial catalog and opening stock) | Bulk opening-stock grid (Phase 3). CSV import postponed at your request (Q7) |
 | Thermal printer variety | HTML print pages with 80 mm CSS, tested on the shop's actual printer |
 
 ## Open questions
@@ -127,5 +171,5 @@ Each has a default. I will proceed with the default unless you say otherwise.
 | Q4 | Max discount a cashier may give without manager approval? | 10% |
 | Q5 | Do all staff have their own email address for login? | Yes. If not, we use usernames mapped to internal emails, and the owner resets passwords |
 | Q6 | Which receipt printer: 80 mm thermal, A4, or both? | Both layouts |
-| Q7 | Do you have an existing product/stock list (Excel) to import? | Add CSV import for products and opening stock in Phase 3 |
+| Q7 | Do you have an existing product/stock list (Excel) to import? | **Postponed** (your decision, Phase 3). Opening stock is entered in the bulk grid |
 | Q8 | Can a cashier sell on credit, or only managers? | Cashier can, within the customer's credit limit |

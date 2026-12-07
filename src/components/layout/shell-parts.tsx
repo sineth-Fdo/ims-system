@@ -1,5 +1,7 @@
+import { connection } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
 import { getSetting } from "@/services/settings.service";
+import { getShopLogoPath } from "@/services/shop-logo.service";
 import { AppSidebar } from "./app-sidebar";
 import { UserMenu } from "./user-menu";
 
@@ -9,8 +11,11 @@ import { UserMenu } from "./user-menu";
  * Signed-out users are redirected by the page itself (requirePageUser), so these render nothing.
  */
 export async function SessionSidebar() {
-  const [user, shop] = await Promise.all([getCurrentUser(), getSetting("shop.profile")]);
-  return <AppSidebar shopName={shop.name} permissions={user ? [...user.permissions] : []} />;
+  // Wait for a real request. Without this, the settings queries below start while `next build`
+  // prerenders the page (before the session read stops it), so the build hits the database.
+  await connection();
+  const [user, shop, logoPath] = await Promise.all([getCurrentUser(), getSetting("shop.profile"), getShopLogoPath()]);
+  return <AppSidebar shopName={shop.name} logoPath={logoPath} permissions={user ? [...user.permissions] : []} />;
 }
 
 export async function SessionUserMenu() {

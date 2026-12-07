@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { loadAuthUser, type AuthUser } from "@/lib/auth/session";
 import type { ServiceContext } from "@/lib/context";
 import type { AuthAdminGateway } from "@/lib/auth/auth-admin";
+import type { StorageGateway } from "@/lib/storage/storage-gateway";
 
 /** A unique suffix so tests never collide (the audit log is append-only, so we never delete rows). */
 export const uniq = () => randomUUID().slice(0, 8);
@@ -65,5 +66,44 @@ export class FakeAuthAdmin implements AuthAdminGateway {
   }
   ops() {
     return this.calls.map((c) => c.op);
+  }
+}
+
+/** First bytes of real files, for the content check (magic numbers). */
+export const FILE_SIGNATURES = {
+  "image/webp": Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]),
+  "image/jpeg": Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+  html: new TextEncoder().encode("<html><script>alert(1)</script>"),
+};
+
+/** In-memory stand-in for Supabase Storage. `put` simulates the browser's upload to a signed URL. */
+export class FakeStorage implements StorageGateway {
+  files = new Map<string, { size: number; contentType: string | null; bytes: Uint8Array }>();
+  issued: string[] = [];
+  removed: string[] = [];
+  failRemove = false;
+
+  async createUploadUrl(path: string) {
+    this.issued.push(path);
+    return { signedUrl: `https://storage.test/upload/${path}?token=t` };
+  }
+  async info(path: string) {
+    const file = this.files.get(path);
+    return file ? { size: file.size, contentType: file.contentType } : null;
+  }
+  async readStart(path: string, length: number) {
+    return (this.files.get(path)?.bytes ?? new Uint8Array()).subarray(0, length);
+  }
+  async remove(paths: string[]) {
+    if (this.failRemove) throw new Error("fake storage outage");
+    for (const p of paths) {
+      this.removed.push(p);
+      this.files.delete(p);
+    }
+  }
+  /** Store a file. By default its bytes match its declared type; pass `bytes` to lie about the content. */
+  put(path: string, size = 50_000, contentType: string | null = "image/webp", bytes?: Uint8Array) {
+    const signature = bytes ?? FILE_SIGNATURES[contentType as keyof typeof FILE_SIGNATURES] ?? FILE_SIGNATURES.html;
+    this.files.set(path, { size, contentType, bytes: signature });
   }
 }

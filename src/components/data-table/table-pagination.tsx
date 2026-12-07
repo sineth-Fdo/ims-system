@@ -43,7 +43,7 @@ export function TablePagination({
               <ChevronLeftIcon /> Previous
             </Link>
           ) : (
-            <span>
+            <span className="inline-flex items-center gap-1">
               <ChevronLeftIcon /> Previous
             </span>
           )}
@@ -57,7 +57,7 @@ export function TablePagination({
               Next <ChevronRightIcon />
             </Link>
           ) : (
-            <span>
+            <span className="inline-flex items-center gap-1">
               Next <ChevronRightIcon />
             </span>
           )}

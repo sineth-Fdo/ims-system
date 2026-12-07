@@ -79,3 +79,7 @@ export function zodToValidationError(error: z.ZodError): ValidationError {
     flat.formErrors,
   );
 }
+
+export function fieldConflict(field: string, message: string, details?: ErrorDetails): AppError {
+  return new AppError(409, "DUPLICATE", message, { ...details, fieldErrors: { [field]: [message] } });
+}

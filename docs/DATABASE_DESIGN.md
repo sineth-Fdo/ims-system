@@ -82,9 +82,9 @@ v1 seeds **Main Shop** with two locations: `MAIN` (SELLABLE, default) and `DAMAG
 *Decision:* "Warehouse" is a location type rather than a separate table. A location is anywhere stock can sit. A branch groups locations and owns documents (sales and purchases carry `branchId` + `locationId`).
 
 ### 3.3 Catalog
-**Category.** `parentId?` (self-FK), `name`, `slug` (unique), `description?`, `sortOrder`, `isActive`; unique(`parentId`, `name`) NULLS NOT DISTINCT. The UI supports two levels (category → subcategory). A product links to one category node, normally a subcategory.
+**Category.** `parentId?` (self-FK), `name`, `slug` (unique), `description?`, `sortOrder`, `isActive`. The slug is the lower-cased path (`engine/filters`), so its uniqueness also makes names unique under one parent, ignoring case, at the top level too. *(Built this way in Phase 2 instead of a NULLS NOT DISTINCT index, which Prisma can't model.)* Two levels only (category → subcategory), enforced by the service. A product links to one category node, normally a subcategory. Filtering by a top-level category includes its subcategories.
 
-**Brand.** `name` (unique, case-insensitive via a `lower(name)` index), `isActive`.
+**Brand.** `name`, `normalizedName` (unique; lower-cased, spaces collapsed), `isActive`. *(A stored normalized column instead of a `lower(name)` expression index, for the same Prisma reason.)*
 
 **Product.**
 
@@ -101,29 +101,31 @@ v1 seeds **Main Shop** with two locations: `MAIN` (SELLABLE, default) and `DAMAG
 | sellingPrice | numeric(14,2) | Current list price. Sales snapshot it |
 | purchasePrice | numeric(14,2) | **Reference/last purchase price only.** Never used for profit (see §7) |
 | reorderLevel | numeric(12,3) | Low-stock threshold. Default comes from settings |
-| taxRateId | FK? | |
+| taxRateId | FK? | Added in Phase 5 with the `TaxRate` table |
 | status | enum `ACTIVE | INACTIVE` | |
 | archivedAt | timestamptz? | |
 
 There is **no stock column on Product.** Stock lives in `InventoryLevel` and is changed only by inventory transactions.
 Duplicate part numbers: unique(`brandId`, `mpnNormalized`) where both are non-null. The same OEM number from two different brands is legitimate (genuine vs aftermarket). The same number twice for one brand is a duplicate. The UI warns on any MPN match across brands before saving.
 
-**ProductPartNumber.** `productId`, `partNumber`, `normalized`, `type` enum `OEM | ALTERNATE | SUPERSEDED`, `source?` (e.g. "Toyota"); index on `normalized`.
+**ProductPartNumber.** `productId`, `partNumber`, `normalized`, `type` enum `OEM | ALTERNATE | SUPERSEDED`, `source?` (e.g. "Toyota"); unique(`productId`, `normalized`); trigram index on `normalized`. Normalization keeps only letters and digits, upper-cased.
 *Why:* spare parts staff search by OEM number (e.g. 90915-YZZE1), and this table lets one search find every aftermarket equivalent. Searching by part number checks both `mpnNormalized` and this table.
 
-**ProductImage.** `productId`, `storagePath` (unique), `mimeType`, `sizeBytes`, `width?`, `height?`, `altText?`, `sortOrder`, `isPrimary` (at most one per product, enforced by a partial unique index), `uploadedById`, `createdAt`.
+**ProductImage.** `productId`, `storagePath` (unique), `thumbPath` (unique, 320 px thumbnail), `mimeType`, `sizeBytes`, `width?`, `height?`, `altText?`, `sortOrder`, `uploadedById`, `createdAt`. The main image is the one with the lowest `sortOrder`. *(Phase 2 dropped the planned `isPrimary` flag: ordering already defines it, and there is no second source of truth to keep in sync.)* At most 8 per product.
 
 ### 3.4 Vehicle compatibility
 **VehicleMake.** `name` unique. **VehicleModel.** `makeId`, `name`; unique(`makeId`, `name`).
 **VehicleEngine.** `code` (e.g. `1NZ-FE`), `capacityCc?`, `fuelType?` enum `PETROL | DIESEL | HYBRID | ELECTRIC | LPG | OTHER`; unique(`code`). Engines are shared across models: the 1NZ-FE is in the Axio, Vitz and Premio.
 **Vehicle** (a concrete variant). `modelId`, `generation?`, `chassisCode?` (e.g. `NZE161`, common in Sri Lanka for Japanese imports), `yearFrom`, `yearTo?` (null = still produced), `engineId?`, `fuelType?`, `transmission?`, `notes?`; CHECK(`yearTo IS NULL OR yearFrom <= yearTo`).
-**VehicleCompatibility** (many-to-many). `productId`, `vehicleId`, `position?` (Front/Rear/Left/Right), `notes?`, `createdById`; unique(`productId`, `vehicleId`, `position`) NULLS NOT DISTINCT.
+**VehicleMake** and **VehicleModel** also store a `normalizedName` for case-insensitive uniqueness. **VehicleEngine.code** is stored upper-case.
+
+**VehicleCompatibility** (many-to-many). `productId`, `vehicleId`, `position` enum (`ANY`, `FRONT`, `REAR`, `LEFT`, `RIGHT`, `FRONT_LEFT`, `FRONT_RIGHT`, `REAR_LEFT`, `REAR_RIGHT`; default `ANY`), `notes?`, `createdById`; unique(`productId`, `vehicleId`, `position`). *(`ANY` replaces a nullable position, so a plain unique index works.)*
 
 A search such as "Toyota / Axio / 2012 / 1NZ-FE" becomes: join make → model → vehicle `WHERE 2012 BETWEEN yearFrom AND COALESCE(yearTo, 9999)` and engine code → compatibility → product. Indexes: (`modelId`, `yearFrom`, `yearTo`), `engineId`, and `VehicleCompatibility.vehicleId`.
 
 ### 3.5 Parties
-**Supplier.** `code` (unique), `name`, `contactPerson?`, `phone?`, `email?`, `address?`, `paymentTermsDays?`, `notes?`, `isActive`, timestamps.
-**Customer.** `code` (unique), `name`, `phone?` (indexed, trigram), `email?`, `address?`, `creditLimit?` numeric(14,2) (null = no credit allowed), `creditDays?`, `notes?`, `isActive`, timestamps.
+**Supplier.** `code` (unique, generated `SUP-0001`), `name`, `contactPerson?`, `phone?`, `email?`, `address?`, `paymentTermsDays?`, `notes?`, `isActive`, timestamps.
+**Customer.** `code` (unique, generated `CUS-0001`), `name`, `phone?` (indexed, trigram), `email?`, `address?`, `creditLimit?` numeric(14,2) (null = no credit allowed), `creditDays?`, `notes?`, `isActive`, timestamps.
 There is **no balance column.** Balances are derived from `CustomerLedgerEntry` (§3.9).
 Walk-in sales have `Sale.customerId = NULL`, with an optional `walkInName` / `walkInPhone` on the sale.
 
@@ -148,8 +150,12 @@ It is a running total of the ledger, maintained in the same transaction as each 
 *Decision:* explicit nullable FKs instead of a polymorphic `(referenceType, referenceId)`, because the database can then enforce that the referenced row exists.
 Indexes: (`productId`, `createdAt`), (`locationId`, `createdAt`), (`type`, `createdAt`).
 
-**StockAdjustment.** `adjustmentNumber` (unique), `locationId`, `type` enum `OPENING | COUNT_CORRECTION | DAMAGE | MISSING | FOUND | WRITE_OFF`, `reason` (required), `notes?`, `createdById`, `approvedById?`, `postedAt`.
-**StockAdjustmentItem.** `adjustmentId`, `productId`, `quantityChange` (signed), `unitCost` (required for increases: opening and found stock), `reason?`.
+**StockAdjustment.** `adjustmentNumber` (unique), `type` enum `OPENING | COUNT_CORRECTION | DAMAGE | MISSING | FOUND | WRITE_OFF`, `locationId` (where stock is counted/added/removed; for DAMAGE, where it leaves), `toLocationId?` (DAMAGE only: the damaged location; CHECK), `reason` (required), `notes?`, `idempotencyKey` (unique), `createdById`, `postedAt`. Append-only. *Built in Phase 3 without `approvedById`: there is no approval step.*
+**StockAdjustmentItem.** `adjustmentId`, `productId` (unique per adjustment), `quantityChange` (signed, at `locationId`), `quantityBefore` (what the records said when posted), `countedQuantity?` (stock counts), `unitCost` (the cost it came in at, or the average it left at), `reason?`. Append-only.
+
+*Phase 3 notes:* `StockTransaction.id` is a `bigint` sequence rather than a UUID, because rows written in one transaction share `created_at` and must keep their order; the stock card sorts by id. `InventoryLevel` uses (`productId`, `locationId`) as its primary key. The average cost is kept when quantity reaches 0, and restarts from the next receipt's cost.
+
+**PendingFileCleanup** (Phase 3). `path` (PK), `reason` `UNCONFIRMED_UPLOAD | DELETE_FAILED`, `dueAt`. Storage files that may be unused; the daily clean-up job deletes them once due unless a record uses them (ARCHITECTURE §8).
 
 **Damaged stock** is a **move** from `MAIN` to `DAMAGED` (`DAMAGE_OUT` + `DAMAGE_IN`), so it is excluded from sellable stock while still being tracked and valued. From there it is either returned to the supplier (purchase return from the DAMAGED location) or written off (`WRITE_OFF`, which counts as a loss in reports).
 
@@ -212,7 +218,7 @@ Historical prices and costs never change when product prices change later.
 
 1. `inventory_level.quantity >= 0`. Negative stock is impossible even if a service has a bug.
 2. Unique SKU, barcode, every document number, every `idempotencyKey`, and (supplier, supplier invoice number).
-3. Trigger `forbid_update_delete()` on `stock_transaction`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1. The other tables get the trigger in their phases.)*
+3. Trigger `forbid_update_delete()` on `stock_transaction`, `stock_adjustment`, `stock_adjustment_item`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1; stock tables: Phase 3. The ledger tables get the trigger in their phases.)*
 4a. "At most one default" rules (default branch, default location per branch) use deferred constraint triggers (`enforce_single_default()`) instead of partial unique indexes, because Prisma's index diffing would try to drop indexes it doesn't model.
 4. CHECK constraints: amounts ≥ 0 on document lines, `quantity > 0` on lines, `quantityChange <> 0`, exactly one source FK per stock transaction, walk-in sales must be fully paid.
 5. FKs use `ON DELETE RESTRICT` throughout. Only owned child rows of *draft* purchases cascade.

@@ -16,7 +16,22 @@ import { getSetting } from "@/services/settings.service";
 
 export const metadata: Metadata = { title: "Audit log" };
 
-const ENTITY_TYPES = ["Auth", "UserProfile", "Role", "SystemSetting", "PaymentMethod"];
+const ENTITY_TYPES = [
+  "Auth",
+  "UserProfile",
+  "Role",
+  "SystemSetting",
+  "PaymentMethod",
+  "Product",
+  "Category",
+  "Brand",
+  "VehicleMake",
+  "VehicleModel",
+  "VehicleEngine",
+  "Vehicle",
+  "Supplier",
+  "Customer",
+];
 
 function ChangesCell({ changes }: { changes: unknown }) {
   if (!changes || (typeof changes === "object" && Object.keys(changes).length === 0)) return <span className="text-muted-foreground">—</span>;

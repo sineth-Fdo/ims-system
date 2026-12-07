@@ -39,22 +39,30 @@ export function SearchInput({ placeholder = "Search…", param = "q" }: { placeh
   );
 }
 
-/** Dropdown filter bound to a URL parameter. The "all" option removes the parameter. */
+/**
+ * Dropdown filter bound to a URL parameter. The "all" option removes the parameter.
+ * `clears` lists dependent parameters to drop when this one changes (e.g. model when the make changes).
+ */
 export function FilterSelect({
   param,
   label,
   options,
   allLabel = "All",
+  clears = [],
 }: {
   param: string;
   label: string;
   options: { value: string; label: string }[];
   allLabel?: string;
+  clears?: string[];
 }) {
   const { searchParams, setParams } = useUrlParams();
   const current = searchParams.get(param) ?? "__all";
   return (
-    <Select value={current} onValueChange={(v) => setParams({ [param]: v === "__all" ? null : v })}>
+    <Select
+      value={current}
+      onValueChange={(v) => setParams({ [param]: v === "__all" ? null : v, ...Object.fromEntries(clears.map((c) => [c, null])) })}
+    >
       <SelectTrigger aria-label={label} className="w-full sm:w-44">
         <SelectValue placeholder={label} />
       </SelectTrigger>
