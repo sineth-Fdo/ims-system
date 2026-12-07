@@ -41,6 +41,7 @@ under **My profile**. Emails sent locally (password reset) appear in Mailpit at 
 | `npm test` | All tests (unit and integration) |
 | `npm run test:unit` | Fast tests, no database |
 | `npm run test:integration` | Service tests against a fresh `TEST_DATABASE_URL` database (recreated each run) |
+| `npm run check:vercel` | Reproduce a Vercel build locally: clean copy, fresh install with an empty npm cache and without your `~/.npmrc`, build with no secrets. `-- --head` checks only the last commit |
 | `npm run db:migrate` | Create and apply a migration in development (`prisma migrate dev`) |
 | `npm run db:deploy` | Apply pending migrations (CI and production) |
 | `npm run db:seed` | Idempotent reference data; creates the first owner if none exists |
@@ -54,6 +55,17 @@ block from `prisma/migrations/*_foundation/migration.sql`. The integration test
 `db-guards.test.ts` fails if any table lacks RLS.
 
 Never edit a migration that has already been applied. Add a new one instead.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request, with three jobs:
+lint + type check + unit tests; integration tests against a throwaway Postgres 17 service; and
+`npm run check:vercel`. It uses no repository secrets. The build must not need any: pages that
+read the database wait for a real request (`await connection()` or the session read) before
+querying, and the Prisma client is created on first use.
+
+Install from the public npm registry only (a project `.npmrc` with `registry=https://registry.npmjs.org/`). A lockfile that points
+at a private registry installs fine on a logged-in machine but fails on Vercel and CI with `E401`.
 
 ## Environment variables
 
@@ -80,7 +92,7 @@ Full runbook arrives in Phase 8. The essentials:
    - Use a Postgres 15+ database.
 2. **Vercel environment variables**
    - `DATABASE_URL`: the **transaction pooler** URL (port 6543). The app logs a warning at start-up if a Supabase URL on another port is used.
-   - `DIRECT_URL`: the direct/session URL (5432).
+   - `DIRECT_URL` is not needed on Vercel: only migrations use it, and they run from your machine.
    - The Supabase URL and keys, and `NEXT_PUBLIC_APP_URL`.
    - `CRON_SECRET` for the daily clean-up job (Vercel's Hobby plan allows daily cron jobs).
    - Do **not** set `AUDIT_LOG_ENABLED=false` in production. Leave it unset or `"true"`.

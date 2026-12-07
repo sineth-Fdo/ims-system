@@ -76,6 +76,19 @@ run_clean() {
 
 cd "$dir"
 step "Node $(node -v), npm $(npm -v)"
+# Vercel picks Node from "engines" in package.json; CI and nvm read .nvmrc. They must agree, and
+# this check must run on the same major version, or it isn't testing what Vercel will build.
+engines_major="$(node -p 'String(require("./package.json").engines?.node ?? "").match(/\d+/)?.[0] ?? ""')"
+nvmrc_major="$(tr -dc '0-9.' < .nvmrc 2>/dev/null | cut -d. -f1)"
+local_major="$(node -p 'process.versions.node.split(".")[0]')"
+if [ -z "$engines_major" ] || [ "$engines_major" != "$nvmrc_major" ]; then
+  echo "Node version mismatch: package.json engines.node is '${engines_major:-unset}', .nvmrc is '${nvmrc_major:-missing}'. Set both to the same major version." >&2
+  exit 1
+fi
+if [ "$local_major" != "$engines_major" ]; then
+  echo "This machine runs Node $local_major, but Vercel will use Node $engines_major (package.json engines). Switch first, e.g. 'nvm use'." >&2
+  exit 1
+fi
 
 step "npm ci (fresh install: empty npm cache, personal npm config ignored)"
 run_clean npm ci --no-audit --no-fund
