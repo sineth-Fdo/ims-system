@@ -101,7 +101,35 @@ The five documents in `docs/`. No code changes.
 - Stock levels page, product stock card (ledger with running quantity), low and out-of-stock lists.
 - **Tests:** WAC math, negative stock prevention, **concurrent decrement test** (N parallel requests), ledger = level reconciliation, append-only trigger.
 
-## Phase 4: Purchases
+## Phase 4: Purchases ✅ (completed 2026-12-08)
+
+**Delivered**
+- Migration `purchases`: `purchase`, `purchase_item`, `purchase_charge`, `supplier_opening_balance`, `supplier_payment`, `supplier_payment_allocation`, `purchase_return`, `purchase_return_item`, `supplier_ledger_entry` (bigint id), and two new source columns on `stock_transaction` (`purchase_item_id`, `purchase_return_item_id`; still exactly one source per row). Hand-written SQL in the migration:
+  - CHECKs on every amount, the grand-total formula, the line-total formula, `returned ≤ grand total`, **no overpayment** (amount still owed ≥ 0) and a **payment status that must match the amounts** (PUR-07), so code that skips the service still can't corrupt a bill.
+  - Guard triggers: purchases are never deleted; a cancelled purchase can't change; a received purchase can change only its paid / returned / refunded amounts and payment status; draft lines and charges can change only while the purchase is a draft. Payments change only POSTED → VOIDED; opening balances only their paid amount and void fields.
+  - Append-only (no UPDATE / DELETE / TRUNCATE) on the supplier ledger, payment allocations, purchase returns and their lines. RLS on every new table.
+- Services:
+  - Purchases: create / edit / cancel drafts; **receive** in one transaction (locks the supplier, then the purchase, then the products in id order; stock in at landed cost via `applyMovement`; product purchase price updated; due date set; `PURCHASE` ledger entry; optional payment at receipt). A second or parallel receive returns the first result.
+  - Totals and landed cost (`lib/purchases/totals.ts`, shared by the form preview and the server): charges, tax and the bill discount are shared by line value in whole cents, so the landed totals add up to the grand total exactly.
+  - Supplier payments: oldest bills first (opening balance, then purchases by date received) or split by hand; overpayment rejected; void by reversal (`PAYMENT_VOID` entry, bills owed again).
+  - Opening balance per supplier: entered once, paid like a bill, voidable only while nothing has been paid against it.
+  - Purchase returns from the shop floor or from damaged stock, at the original landed cost; the average of the remaining stock is recalculated (`exitAtCost`). The value first reduces what is still owed on that purchase; any rest must be refunded by the supplier (method required).
+  - Supplier account: balance, overdue, statement with running balance, payables list and dashboard summary. A reconciliation (`findSupplierBalanceMismatches`) checks the ledger balance = Σ amounts still owed on each bill.
+- Pages: Purchasing menu with purchases (list with status, payment and overdue filters; new/edit form with product search, charges and a live total; detail with receive, cancel, record payment, return and print), supplier payments (list, new with bill selection, detail with void), returns to suppliers (form per purchase, list, detail), owed to suppliers (by supplier, most overdue first), printable purchase order / goods received note, supplier page tabs (account summary, opening balance, statement, purchases), dashboard "Owed to suppliers" and "Overdue to suppliers" cards, and purchase/return document links in the stock movements list.
+- 16 API route files, all behind `withApi` with a permission.
+- Tests: 171 unit + 98 integration = 269. New: landed-cost and cent allocation, payment status, date-only handling, validation; integration covering drafts, idempotent create, invoice uniqueness, receive (stock, WAC, ledger, due date), 3 parallel receives → one, payment at receipt, oldest-first and manual allocation, overpayment, void, opening balance, returns (limits, re-averaging, exact credit on a full return despite rounding, refund needed when already paid, from damaged stock), permissions, DB guard triggers, and stock + supplier reconciliation after every scenario.
+
+**Changes from the original plan**
+- Added **supplier opening balances**, so balances owed from before the system can be entered and paid.
+- **Tax on a purchase is added into the landed cost** (the shop isn't VAT-registered, Q2), like transport.
+- One purchase is one delivery: no partial receiving.
+- A return's value beyond what is still owed on that purchase must be refunded; the system doesn't hold a floating supplier credit.
+- The supplier-invoice uniqueness is checked in the service (case-insensitive, under a lock); cancelled drafts don't count. It is not a DB unique index, because cancelled purchases keep their invoice number.
+- The product's "purchase price" becomes the landed unit cost of the last received purchase.
+- `branchId` is kept on purchases (multi-branch ready), always the main branch for now.
+- Purchase prices and supplier balances are visible to anyone with `purchases.view` (the stock manager by default), even without `products.view_cost`: they enter those prices from the supplier's invoice.
+
+**Original Phase 4 scope**
 - Purchase draft create/edit, receive (atomic), cancel draft, supplier invoice uniqueness, landed cost allocation.
 - Supplier payments with allocations, supplier ledger, outstanding payables, supplier purchase history.
 - Purchase returns (from MAIN or DAMAGED).
@@ -167,7 +195,7 @@ Each has a default. I will proceed with the default unless you say otherwise.
 |---|---|---|
 | Q1 | Do you sell anything in fractional quantities (loose oil in litres, hose or wire by the metre)? | Yes, it is supported per product; pieces stay whole numbers |
 | Q2 | Is the shop VAT/SSCL registered, i.e. must invoices show tax? | Tax is off (0%) but configurable |
-| Q3 | Should transport and other purchase charges be added into product cost (landed cost)? | Yes, allocated by line value |
+| Q3 | Should transport and other purchase charges be added into product cost (landed cost)? | **Yes**, allocated by line value; purchase tax too (confirmed, Phase 4) |
 | Q4 | Max discount a cashier may give without manager approval? | 10% |
 | Q5 | Do all staff have their own email address for login? | Yes. If not, we use usernames mapped to internal emails, and the owner resets passwords |
 | Q6 | Which receipt printer: 80 mm thermal, A4, or both? | Both layouts |

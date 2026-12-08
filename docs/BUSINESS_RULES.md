@@ -26,11 +26,16 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | PUR-01 | Purchases start as `DRAFT`. Drafts can be edited freely and do not affect stock or supplier balance. |
 | PUR-02 | **Receiving** (DRAFT → RECEIVED) is atomic. It increases stock per line, updates WAC with the landed unit cost, writes stock transactions, posts a `PURCHASE` supplier ledger entry and records any payment made at receipt. |
 | PUR-03 | All purchase totals are computed on the server: line total = qty × unit cost − line discount; then subtotal − invoice discount + charges + tax = grand total. Client totals are ignored. |
-| PUR-04 | Additional charges and the invoice-level discount are allocated to lines by line value to get the landed unit cost. **(default)** |
+| PUR-04 | Additional charges, purchase tax and the invoice-level discount are allocated to lines by line value (by quantity if every line is free) to get the landed unit cost. Allocation is in whole cents, so the lines' landed totals add up to the grand total exactly. *(confirmed in Phase 4)* |
 | PUR-05 | Only drafts can be cancelled. A received purchase is corrected with a purchase return, never by cancelling or editing it. |
-| PUR-06 | The same supplier invoice number cannot be recorded twice for one supplier. |
-| PUR-07 | Payment status is derived: paid = Σ allocations − refunds; UNPAID if 0, PAID if ≥ grand total − returns, otherwise PARTIALLY_PAID. Overpayment is rejected. |
-| PUR-08 | Supplier payments can be partial, can cover several purchases (allocation) and are voided only by a reversal. |
+| PUR-06 | The same supplier invoice number cannot be recorded twice for one supplier (ignoring case and spaces). Cancelled purchases don't count. |
+| PUR-07 | Payment status is derived: still owed = grand total − returns − payments + refunds. PAID if still owed ≤ 0; PARTIALLY_PAID if payments − refunds > 0; otherwise UNPAID. Overpayment is rejected (the database enforces both). |
+| PUR-08 | Supplier payments can be partial, can cover several purchases (allocation) and are voided only by a reversal. Without a manual split, a payment goes to the oldest bills first (opening balance, then purchases by date received). |
+| PUR-09 | Each supplier may have one opening balance (what was owed before using the system). It is paid like a bill and can be voided only while nothing has been paid against it. *(added in Phase 4)* |
+| PUR-10 | Due date: entered on the purchase, else the supplier's payment terms counted from the invoice date (or the day received). A bill is overdue when something is still owed after its due date, in the shop's timezone. *(added in Phase 4)* |
+| PUR-11 | One purchase is one delivery: it is received in full. Short or wrong deliveries are corrected by editing the draft before receiving, or with a return. *(added in Phase 4)* |
+| PUR-12 | Receiving sets the product's purchase price to the landed unit cost. Inactive suppliers can't be bought from; archived products can't be purchased. *(added in Phase 4)* |
+| PUR-13 | Paying at receipt needs `supplier_payments.manage` as well as `purchases.manage`. Purchase prices and supplier balances are visible with `purchases.view`. *(added in Phase 4)* |
 
 ## Sales / POS (SAL)
 
@@ -69,7 +74,7 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | RET-03 | Sellable returns go back to MAIN at the original unit cost (exact COGS reversal). Damaged returns go to DAMAGED. |
 | RET-04 | Settlement: for a credit customer, the return first reduces their outstanding balance (ACCOUNT_CREDIT); otherwise it is a cash refund. Walk-in returns are always cash refunds. |
 | RET-05 | A purchase return references the original purchase and lines. Quantity ≤ received − already returned, and it must be available at the chosen location (MAIN or DAMAGED). It leaves at the original landed cost. |
-| RET-06 | A purchase return creates a supplier credit (it reduces what the shop owes) or records a refund received. |
+| RET-06 | A purchase return first reduces what is still owed on its purchase (credit). Any value beyond that was already paid, so the supplier must refund it, and the refund method is required. The shop never holds a floating supplier credit. Returning the last units of a line credits exactly the value left on that line. |
 | RET-07 | Returns require a reason and the `returns.sales` or `returns.purchases` permission. |
 
 ## Reporting & costing (RPT)

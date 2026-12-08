@@ -71,8 +71,17 @@ export const MOVEMENT_TYPE_LABELS: Record<string, string> = {
   TRANSFER_IN: "Transfer in",
 };
 
-/** Movement types that exist today (the others arrive with purchases and sales). */
-export const ACTIVE_MOVEMENT_TYPES = ["OPENING", "ADJUSTMENT_IN", "ADJUSTMENT_OUT", "DAMAGE_OUT", "DAMAGE_IN", "WRITE_OFF"] as const;
+/** Movement types that exist today (the others arrive with sales). */
+export const ACTIVE_MOVEMENT_TYPES = [
+  "OPENING",
+  "PURCHASE_RECEIPT",
+  "PURCHASE_RETURN",
+  "ADJUSTMENT_IN",
+  "ADJUSTMENT_OUT",
+  "DAMAGE_OUT",
+  "DAMAGE_IN",
+  "WRITE_OFF",
+] as const;
 
 /** "12", "2.5": a quantity without trailing zeros. */
 export function formatQty(value: DecimalInput): string {

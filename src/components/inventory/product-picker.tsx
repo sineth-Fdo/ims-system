@@ -17,11 +17,14 @@ export function ProductPicker({
   excludeIds,
   stockOf,
   placeholder = "Search products to add…",
+  endpoint = "/api/inventory/lookup",
 }: {
   onPick: (product: StockLookupRow) => void;
   excludeIds: Set<string>;
   stockOf: (p: StockLookupRow) => string;
   placeholder?: string;
+  /** Lookup API to search (each form has its own, with its own permission). */
+  endpoint?: string;
 }) {
   const listId = useId();
   const [q, setQ] = useState("");
@@ -40,7 +43,7 @@ export function ProductPicker({
       setLoading(true);
       setError(null);
       try {
-        const rows = await api<StockLookupRow[]>(`/api/inventory/lookup?q=${encodeURIComponent(term)}`, { signal: controller.signal });
+        const rows = await api<StockLookupRow[]>(`${endpoint}?q=${encodeURIComponent(term)}`, { signal: controller.signal });
         setResults(rows);
         setActive(0);
         setOpen(true);
@@ -54,7 +57,7 @@ export function ProductPicker({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [q]);
+  }, [q, endpoint]);
 
   const visible = q.trim() ? results.filter((r) => !excludeIds.has(r.id)) : [];
 

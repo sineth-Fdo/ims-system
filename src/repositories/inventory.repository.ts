@@ -1,5 +1,6 @@
 import "server-only";
 import type { Db, TxClient } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import type { StockTransactionType } from "@/generated/prisma/enums";
 import { BusinessRuleError } from "@/lib/errors";
 import { dec, roundCost, roundMoney, type Decimal } from "@/lib/money";
@@ -18,6 +19,10 @@ import { dec, roundCost, roundMoney, type Decimal } from "@/lib/money";
  *                transaction waits on the row lock, then re-checks the WHERE against the committed
  *                row, so two requests can never both take the last unit. The average is unchanged;
  *                the stock leaves at the current average cost.
+ *   * Stock out at a set cost (returns to the supplier, docs/DATABASE_DESIGN.md §7): the units
+ *                leave at the cost they came in at, and the average of what remains is recomputed
+ *                in the same UPDATE: (qty × avg − q × cost) / (qty − q), never below 0. When
+ *                nothing remains the average is kept, like any stock-out to zero.
  *   * The CHECK (quantity >= 0) constraint is the final safety net.
  *
  * Callers must call it inside prisma.$transaction, and process lines in a consistent order
@@ -45,7 +50,7 @@ export const MOVEMENT_DIRECTION: Record<StockTransactionType, "in" | "out"> = {
 export type LevelState = { quantity: Decimal; averageCost: Decimal };
 
 /** Where a movement came from. Exactly one source per ledger row (CHECK in the database). */
-export type MovementSource = { stockAdjustmentItemId: string };
+export type MovementSource = { stockAdjustmentItemId: string } | { purchaseItemId: string } | { purchaseReturnItemId: string };
 
 export type StockMovement = {
   productId: string;
@@ -53,8 +58,12 @@ export type StockMovement = {
   type: StockTransactionType;
   /** Always positive; the direction comes from the type. */
   quantity: Decimal;
-  /** Required for stock in. Ignored for stock out (it leaves at the current average cost). */
+  /**
+   * Stock in: the incoming cost (required). Stock out: normally ignored (it leaves at the current
+   * average); with `exitAtCost` the units leave at this cost and the remaining average is recomputed.
+   */
   unitCost?: Decimal;
+  exitAtCost?: boolean;
   source: MovementSource;
   reason?: string | null;
   createdById: string;
@@ -127,10 +136,19 @@ async function increase(tx: TxClient, productId: string, locationId: string, qua
   return toState(rows[0]);
 }
 
-async function decrease(tx: TxClient, productId: string, locationId: string, quantity: Decimal): Promise<LevelState> {
+async function decrease(tx: TxClient, productId: string, locationId: string, quantity: Decimal, exitCost: Decimal | null): Promise<LevelState> {
+  // Every SET expression sees the row as it was before the UPDATE.
+  const averageCost =
+    exitCost === null
+      ? Prisma.sql`average_cost`
+      : Prisma.sql`CASE
+          WHEN quantity - ${quantity.toString()}::numeric <= 0 THEN average_cost
+          ELSE greatest(round((quantity * average_cost - ${quantity.toString()}::numeric * ${exitCost.toString()}::numeric)
+                              / (quantity - ${quantity.toString()}::numeric), 4), 0)
+        END`;
   const rows = await tx.$queryRaw<LevelRow[]>`
     UPDATE inventory_level
-       SET quantity = quantity - ${quantity.toString()}::numeric, updated_at = now()
+       SET average_cost = ${averageCost}, quantity = quantity - ${quantity.toString()}::numeric, updated_at = now()
      WHERE product_id = ${productId}::uuid AND location_id = ${locationId}::uuid
        AND quantity >= ${quantity.toString()}::numeric
     RETURNING quantity::text AS quantity, average_cost::text AS "averageCost"`;
@@ -154,8 +172,13 @@ export async function applyMovement(tx: TxClient, movement: StockMovement): Prom
     unitCost = roundCost(movement.unitCost);
     if (unitCost.isNegative()) throw new Error("Unit cost cannot be negative");
     after = await increase(tx, movement.productId, movement.locationId, quantity, unitCost);
+  } else if (movement.exitAtCost) {
+    if (movement.unitCost === undefined) throw new Error(`exitAtCost needs a unit cost for ${movement.type}`);
+    unitCost = roundCost(movement.unitCost);
+    if (unitCost.isNegative()) throw new Error("Unit cost cannot be negative");
+    after = await decrease(tx, movement.productId, movement.locationId, quantity, unitCost);
   } else {
-    after = await decrease(tx, movement.productId, movement.locationId, quantity);
+    after = await decrease(tx, movement.productId, movement.locationId, quantity, null);
     unitCost = after.averageCost; // an issue never changes the average, so this is the cost it left at
   }
 
@@ -170,7 +193,7 @@ export async function applyMovement(tx: TxClient, movement: StockMovement): Prom
       unitCost: unitCost.toString(),
       totalCost: roundMoney(quantityChange.times(unitCost)).toString(),
       averageCostAfter: after.averageCost.toString(),
-      stockAdjustmentItemId: movement.source.stockAdjustmentItemId,
+      ...movement.source,
       reason: movement.reason ?? null,
       createdById: movement.createdById,
     },
