@@ -81,3 +81,47 @@ export function FilterSelect({
 export function Toolbar({ children }: { children: React.ReactNode }) {
   return <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">{children}</div>;
 }
+
+/**
+ * From/to calendar days bound to ?from= and ?to= (YYYY-MM-DD, the shop's days), with quick ranges.
+ * `today` is the shop's current day, worked out on the server (the browser may be in another timezone).
+ */
+export function DateRangeFilter({ today, weekStart, monthStart }: { today: string; weekStart: string; monthStart: string }) {
+  const { searchParams, setParams } = useUrlParams();
+  const from = searchParams.get("from") ?? "";
+  const to = searchParams.get("to") ?? "";
+  const presets = [
+    { label: "Today", from: today, to: today },
+    { label: "This week", from: weekStart, to: today },
+    { label: "This month", from: monthStart, to: today },
+  ];
+  const activePreset = presets.find((p) => p.from === from && p.to === to)?.label ?? (from || to ? "custom" : "all");
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Select
+        value={activePreset}
+        onValueChange={(v) => {
+          const p = presets.find((x) => x.label === v);
+          if (v === "all") setParams({ from: null, to: null });
+          else if (p) setParams({ from: p.from, to: p.to });
+        }}
+      >
+        <SelectTrigger aria-label="Date range" className="w-full sm:w-36">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">Any date</SelectItem>
+          {presets.map((p) => (
+            <SelectItem key={p.label} value={p.label}>
+              {p.label}
+            </SelectItem>
+          ))}
+          {activePreset === "custom" && <SelectItem value="custom">Custom</SelectItem>}
+        </SelectContent>
+      </Select>
+      <Input type="date" aria-label="From" className="w-auto" value={from} max={to || undefined} onChange={(e) => setParams({ from: e.target.value || null })} />
+      <span className="text-sm text-muted-foreground">to</span>
+      <Input type="date" aria-label="To" className="w-auto" value={to} min={from || undefined} onChange={(e) => setParams({ to: e.target.value || null })} />
+    </div>
+  );
+}

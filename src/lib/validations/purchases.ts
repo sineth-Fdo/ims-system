@@ -1,8 +1,24 @@
 import { z } from "zod";
-import { isDateOnly } from "@/lib/dates";
 import { purchaseTotalsProblems } from "@/lib/purchases/totals";
-import { money, optionalMoney, optionalText, paginationQuery, quantity, requiredText, uuid } from "./common";
+import {
+  dateOnly,
+  isZeroText as isZero,
+  money,
+  optionalDateOnly,
+  optionalMoney,
+  optionalText,
+  paginationQuery,
+  positiveMoney,
+  quantity,
+  reasonSchema,
+  requiredText,
+  uuid,
+  type ReasonInput,
+} from "./common";
 import { unitCost } from "./inventory";
+
+// Shared building blocks now live in ./common; re-exported for existing imports.
+export { dateOnly, optionalDateOnly, positiveMoney, reasonSchema, type ReasonInput };
 
 /** Shared by the purchase, payment and return forms (browser) and the API (server). */
 
@@ -14,23 +30,6 @@ export type PaymentStatusValue = (typeof PAYMENT_STATUSES)[number];
 /** Most lines one purchase may carry (keeps the receiving transaction short). */
 export const MAX_PURCHASE_LINES = 200;
 export const MAX_PURCHASE_CHARGES = 10;
-
-export const dateOnly = z
-  .string()
-  .trim()
-  .refine(isDateOnly, "Enter a date like 2026-12-31");
-
-export const optionalDateOnly = z
-  .string()
-  .trim()
-  .nullish()
-  .transform((v) => (v ? v : null))
-  .pipe(dateOnly.nullable());
-
-const isZero = (v: string) => /^0*(\.0*)?$/.test(v);
-
-/** A money amount above zero (payments, opening balances). */
-export const positiveMoney = money.refine((v) => !isZero(v), "Enter an amount above 0");
 
 // ── Purchases ───────────────────────────────────────────────────────────────
 
@@ -105,9 +104,6 @@ export const receivePurchaseSchema = z.object({
   payment: paymentAtReceiptSchema.nullish().transform((v) => v ?? null),
 });
 export type ReceivePurchaseInput = z.infer<typeof receivePurchaseSchema>;
-
-export const reasonSchema = z.object({ reason: requiredText(200, "Reason") });
-export type ReasonInput = z.infer<typeof reasonSchema>;
 
 export const purchaseListQuery = paginationQuery.extend({
   status: z.enum(PURCHASE_STATUSES).optional().catch(undefined),

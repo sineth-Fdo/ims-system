@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import { SwitchField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyField, SwitchField, TextareaField, TextField } from "@/components/forms/fields";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { api, ApiError } from "@/lib/api/client";
@@ -124,11 +124,27 @@ export function SupplierDialog({ supplier, open, onOpenChange }: { supplier: Sup
 
 type Match = { id: string; code: string; name: string };
 
-export function CustomerDialog({ customer, open, onOpenChange }: { customer: CustomerView | null; open: boolean; onOpenChange: (o: boolean) => void }) {
+export type CreatedCustomer = { id: string; code: string; name: string; phone: string | null };
+
+export function CustomerDialog({
+  customer,
+  open,
+  onOpenChange,
+  onCreated,
+  initialName,
+}: {
+  customer: CustomerView | null;
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  /** When adding: called with the new customer instead of opening its page (e.g. at the till). */
+  onCreated?: (customer: CreatedCustomer) => void;
+  /** When adding: prefill the name (e.g. what was typed in a search box). */
+  initialName?: string;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState<{ values: CustomerInput; matches: Match[] } | null>(null);
   const values = () => ({
-    name: customer?.name ?? "",
+    name: customer?.name ?? initialName ?? "",
     phone: customer?.phone ?? "",
     email: customer?.email ?? "",
     address: customer?.address ?? "",
@@ -145,13 +161,14 @@ export function CustomerDialog({ customer, open, onOpenChange }: { customer: Cus
   }, [open, customer]);
 
   async function save(body: CustomerInput) {
-    const saved = await api<{ id: string; code: string }>(customer ? `/api/customers/${customer.id}` : "/api/customers", {
+    const saved = await api<CreatedCustomer>(customer ? `/api/customers/${customer.id}` : "/api/customers", {
       method: customer ? "PATCH" : "POST",
       body,
     });
     toast.success(customer ? "Customer saved." : `Customer ${saved.code} added.`);
     onOpenChange(false);
     if (customer) router.refresh();
+    else if (onCreated) onCreated({ id: saved.id, code: saved.code, name: saved.name, phone: saved.phone });
     else router.push(`/customers/${saved.id}`);
   }
 
@@ -184,11 +201,10 @@ export function CustomerDialog({ customer, open, onOpenChange }: { customer: Cus
               </div>
               <TextField control={form.control} name="phone" label="Phone (optional)" type="tel" />
               <TextField control={form.control} name="email" label="Email (optional)" type="email" />
-              <TextField
+              <MoneyField
                 control={form.control}
                 name="creditLimit"
                 label="Credit limit (optional)"
-                inputMode="decimal"
                 placeholder="Blank = no credit"
                 description="Maximum the customer may owe. Enforced once credit sales are enabled."
               />

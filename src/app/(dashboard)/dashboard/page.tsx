@@ -9,6 +9,8 @@ import { can, type PermissionKey } from "@/lib/permissions";
 import { getSetting } from "@/services/settings.service";
 import { getStockSummary } from "@/services/inventory.service";
 import { getPayablesSummary } from "@/services/supplier-account.service";
+import { getSalesToday } from "@/services/sale.service";
+import { localDateString } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 
 export const metadata: Metadata = { title: "Dashboard" };
@@ -25,11 +27,35 @@ export default async function DashboardPage() {
   await connection();
   const [user, shop] = await Promise.all([requirePageUser(), getSetting("shop.profile")]);
   const links = SETUP_LINKS.filter((l) => can(user, l.permission));
-  const [stock, payables, localization] = await Promise.all([
+  const [stock, payables, sales, localization] = await Promise.all([
     can(user, "inventory.view") ? getStockSummary(user) : null,
     can(user, "purchases.view") ? getPayablesSummary(user) : null,
+    can(user, "sales.view") ? getSalesToday(user) : null,
     getSetting("localization"),
   ]);
+  const today = localDateString(new Date(), localization.timezone);
+  const salesCards = sales
+    ? [
+        {
+          label: "Sales today",
+          value: formatMoney(sales.net, localization.currency),
+          href: `/sales?from=${today}&to=${today}`,
+          hint: `${sales.count} ${sales.count === 1 ? "sale" : "sales"}${sales.returns ? ` · ${formatMoney(sales.returned, localization.currency)} returned` : ""}`,
+          alert: false,
+        },
+        ...(sales.grossProfit !== null
+          ? [
+              {
+                label: "Gross profit today",
+                value: formatMoney(sales.grossProfit, localization.currency),
+                href: `/sales?from=${today}&to=${today}`,
+                hint: "Sales without tax, less the cost of the goods sold, after returns",
+                alert: Number(sales.grossProfit) < 0,
+              },
+            ]
+          : []),
+      ]
+    : [];
   const stockCards = stock
     ? [
         { label: "Out of stock", value: String(stock.outOfStock), href: "/inventory?stock=out", hint: "Active products with none on the shop floor" },
@@ -57,7 +83,7 @@ export default async function DashboardPage() {
         },
       ]
     : [];
-  const cards = [...stockCards.map((c) => ({ ...c, alert: false })), ...payableCards];
+  const cards = [...salesCards, ...stockCards.map((c) => ({ ...c, alert: false })), ...payableCards];
 
   return (
     <>
@@ -77,7 +103,6 @@ export default async function DashboardPage() {
           ))}
         </div>
       )}
-      <p className="mb-4 text-sm text-muted-foreground">Sales and credit figures will appear here as those modules are added.</p>
       {links.length > 0 && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {links.map((l) => (

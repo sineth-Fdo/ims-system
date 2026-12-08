@@ -7,17 +7,25 @@ import { can } from "@/lib/permissions";
 import { listBrandOptions } from "@/services/brand.service";
 import { listCategoryOptions } from "@/services/category.service";
 import { getSetting } from "@/services/settings.service";
+import { listTaxRateOptions } from "@/services/tax-rate.service";
 
 export const metadata: Metadata = { title: "New product" };
 
 export default async function NewProductPage() {
   const user = await requirePageUser();
   if (!can(user, "products.manage")) return <AccessDenied />;
-  const [categories, brands, inventory] = await Promise.all([listCategoryOptions(user), listBrandOptions(user), getSetting("inventory")]);
+  const [categories, brands, taxRates, inventory] = await Promise.all([
+    listCategoryOptions(user),
+    listBrandOptions(user),
+    listTaxRateOptions(user),
+    getSetting("inventory"),
+  ]);
   return (
     <div className="mx-auto max-w-4xl">
       <PageHeader title="New product" description="Opening stock is entered separately, in the inventory module." />
-      <ProductForm categories={categories} brands={brands} defaultReorderLevel={inventory.defaultReorderLevel} showCost={can(user, "products.view_cost")} />
+      <ProductForm categories={categories} brands={brands}
+        taxRates={taxRates}
+        defaultReorderLevel={inventory.defaultReorderLevel} showCost={can(user, "products.view_cost")} />
     </div>
   );
 }

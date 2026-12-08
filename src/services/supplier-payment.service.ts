@@ -7,7 +7,7 @@ import { withDbRetry } from "@/lib/db-errors";
 import { BusinessRuleError, ConflictError, NotFoundError } from "@/lib/errors";
 import { requirePermission, type PermissionSubject } from "@/lib/permissions";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
-import { dec, minDecimal, type Decimal } from "@/lib/money";
+import { dec, formatAmount, minDecimal, type Decimal } from "@/lib/money";
 import { localDateString, parseDateOnly, toDateOnly } from "@/lib/dates";
 import { searchTokens } from "@/lib/catalog/normalize";
 import { purchaseDue, purchasePaymentStatus } from "@/lib/purchases/totals";
@@ -215,17 +215,17 @@ export async function recordSupplierPayment(ctx: ServiceContext, input: Supplier
             const doc = byKey.get(a.purchaseId ? `purchase:${a.purchaseId}` : `opening:${a.openingBalanceId}`);
             if (!doc) throw fieldError("ALLOCATION_INVALID", `allocations.${i}.amount`, "This bill is not open for payment (already paid, or not this supplier's).");
             if (amountHere.gt(dec(doc.amountDue))) {
-              throw fieldError("OVERPAYMENT", `allocations.${i}.amount`, `Only ${doc.amountDue} is still owed on ${doc.number}.`);
+              throw fieldError("OVERPAYMENT", `allocations.${i}.amount`, `Only ${formatAmount(doc.amountDue)} is still owed on ${doc.number}.`);
             }
             return [{ purchaseId: a.purchaseId, openingBalanceId: a.openingBalanceId, amount: amountHere }];
           });
           const allocated = allocations.reduce((s, a) => s.plus(a.amount), dec(0));
           if (!allocated.eq(amount)) {
-            throw fieldError("ALLOCATION_MISMATCH", "amount", `The amounts against each bill add up to ${allocated.toFixed(2)}, not ${amount.toFixed(2)}.`);
+            throw fieldError("ALLOCATION_MISMATCH", "amount", `The amounts against each bill add up to ${formatAmount(allocated)}, not ${formatAmount(amount)}.`);
           }
         } else {
           if (amount.gt(totalDue)) {
-            throw fieldError("OVERPAYMENT", "amount", `Only ${totalDue.toFixed(2)} is owed to ${supplier.name}. A payment can't be more than that.`);
+            throw fieldError("OVERPAYMENT", "amount", `Only ${formatAmount(totalDue)} is owed to ${supplier.name}. A payment can't be more than that.`);
           }
           allocations = allocateOldestFirst(amount, docs);
         }

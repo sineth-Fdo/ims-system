@@ -19,6 +19,8 @@ export const RATE_LIMITS = {
   stockAdjustment: { limit: 60, windowSeconds: 300 },
   /** Purchase drafts, receipts, supplier payments and returns, per user. */
   purchaseDocuments: { limit: 120, windowSeconds: 300 },
+  /** Sales, voids and customer returns, per user. A busy till makes a sale every minute or so. */
+  salesDocuments: { limit: 300, windowSeconds: 300 },
 } satisfies Record<string, RateLimitRule>;
 
 export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {

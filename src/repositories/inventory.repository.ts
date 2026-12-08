@@ -27,7 +27,8 @@ import { dec, roundCost, roundMoney, type Decimal } from "@/lib/money";
  *
  * Callers must call it inside prisma.$transaction, and process lines in a consistent order
  * (sorted by product id, then location) so concurrent documents lock rows in the same order
- * and cannot deadlock.
+ * and cannot deadlock. A sale locks its level rows up front (lockLevels) to check every line and
+ * to read the cost it will leave at; applyMovement then re-checks atomically as usual.
  */
 
 /** Whether each movement type adds stock to (in) or removes it from (out) its location. */
@@ -50,7 +51,12 @@ export const MOVEMENT_DIRECTION: Record<StockTransactionType, "in" | "out"> = {
 export type LevelState = { quantity: Decimal; averageCost: Decimal };
 
 /** Where a movement came from. Exactly one source per ledger row (CHECK in the database). */
-export type MovementSource = { stockAdjustmentItemId: string } | { purchaseItemId: string } | { purchaseReturnItemId: string };
+export type MovementSource =
+  | { stockAdjustmentItemId: string }
+  | { purchaseItemId: string }
+  | { purchaseReturnItemId: string }
+  | { saleItemId: string }
+  | { salesReturnItemId: string };
 
 export type StockMovement = {
   productId: string;
@@ -65,6 +71,8 @@ export type StockMovement = {
   unitCost?: Decimal;
   exitAtCost?: boolean;
   source: MovementSource;
+  /** SALE_VOID: the SALE ledger row this movement reverses (required for that type, CHECK). */
+  reversalOfId?: bigint;
   reason?: string | null;
   createdById: string;
 };
@@ -119,6 +127,20 @@ export async function lockLevel(tx: TxClient, productId: string, locationId: str
      WHERE product_id = ${productId}::uuid AND location_id = ${locationId}::uuid
        FOR UPDATE`;
   return rows[0] ? toState(rows[0]) : { quantity: dec(0), averageCost: dec(0) };
+}
+
+/**
+ * Lock the level rows of several products at one location, in product-id order (the lock order
+ * used everywhere), and return them. Products that never had stock there are absent (quantity 0).
+ */
+export async function lockLevels(tx: TxClient, productIds: string[], locationId: string): Promise<Map<string, LevelState>> {
+  const rows = await tx.$queryRaw<(LevelRow & { productId: string })[]>`
+    SELECT product_id::text AS "productId", quantity::text AS quantity, average_cost::text AS "averageCost"
+      FROM inventory_level
+     WHERE product_id = ANY(${productIds}::uuid[]) AND location_id = ${locationId}::uuid
+     ORDER BY product_id
+       FOR UPDATE`;
+  return new Map(rows.map((r) => [r.productId, toState(r)]));
 }
 
 async function increase(tx: TxClient, productId: string, locationId: string, quantity: Decimal, unitCost: Decimal): Promise<LevelState> {
@@ -194,6 +216,7 @@ export async function applyMovement(tx: TxClient, movement: StockMovement): Prom
       totalCost: roundMoney(quantityChange.times(unitCost)).toString(),
       averageCostAfter: after.averageCost.toString(),
       ...movement.source,
+      reversalOfId: movement.reversalOfId ?? null,
       reason: movement.reason ?? null,
       createdById: movement.createdById,
     },

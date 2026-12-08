@@ -71,11 +71,14 @@ export const MOVEMENT_TYPE_LABELS: Record<string, string> = {
   TRANSFER_IN: "Transfer in",
 };
 
-/** Movement types that exist today (the others arrive with sales). */
+/** Movement types that exist today (transfers arrive with multi-location stock). */
 export const ACTIVE_MOVEMENT_TYPES = [
   "OPENING",
   "PURCHASE_RECEIPT",
   "PURCHASE_RETURN",
+  "SALE",
+  "SALE_RETURN",
+  "SALE_VOID",
   "ADJUSTMENT_IN",
   "ADJUSTMENT_OUT",
   "DAMAGE_OUT",

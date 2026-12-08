@@ -136,13 +136,28 @@ The five documents in `docs/`. No code changes.
 - Printable purchase document / GRN.
 - **Tests:** totals and landed cost, receiving updates stock and WAC, double-receive is impossible, payment status transitions, overpayment rejection, return quantity limits.
 
-## Phase 5: Sales & POS
-- POS screen: fast search (name/SKU/part number/vehicle), keyboard-first cart, line and invoice discounts, customer picker / walk-in, split payments, change calculation, idempotent submit.
-- Tax rates (`TaxRate` table, tax settings UI).
-- Sale completion service (SAL-01…11), invoice numbering, receipt (80 mm) and invoice (A4) print pages.
-- Sales history and detail, void (reversal).
-- Sales returns (sellable or damaged, refund or account credit).
-- **Tests:** server-side pricing ignores client totals, discount limits, insufficient stock rollback, idempotency, concurrent last-unit sale, void reversal, return limits, COGS snapshot.
+## Phase 5: Sales & POS ✅ (completed 2026-12-08)
+
+**Delivered**
+- Migration `sales_pos`: `tax_rate`, `sale`, `sale_item`, `sale_payment`, `sales_return`, `sales_return_item`, `product.tax_rate_id`, and two source columns on `stock_transaction` (`sale_item_id`, `sales_return_item_id`) plus `reversal_of_id` for voids; still exactly one source per row, and a CHECK ties each source to its movement types. Hand-written SQL: formula CHECKs on every sale line and total (gross, discounts, tax inclusive/exclusive, line cost, grand total), no overpayment, payment status derived from the amounts, walk-ins paid in full, cash change (`tendered = amount + change`), return totals (`total = credit + refund`, refund ⇔ method); `sale_guard()` (never deleted, voided is final, only running amounts or the void fields change); append-only + no-truncate on lines, payments, returns; one default tax rate (deferred trigger); RLS.
+- Services:
+  - **Sale completion** (`sale.service.ts`) in one transaction: idempotency (advisory lock + unique key, replay returns the first sale), products share-locked in id order, server prices and tax rates (no price field in the request), `expectedTotal` guard (`PRICES_CHANGED`), discount limit per line incl. its share of the bill discount (override audited), payments must equal the bill (cash may tender more; change recorded), **all** shortages reported at once, cost snapshot from the locked average, invoice number, stock out in product order, audit (`sale.completed`, below-cost lines flagged).
+  - **Void** (same day only, no returns, `sales.void` + reason): `SALE_VOID` stock back at the exact cost, linked to the `SALE` movement.
+  - **Customer returns** (`sales-return.service.ts`): value = what the customer paid per unit (exact remainder on the last units), sellable → shop floor, damaged → damaged stock, both at the sale's cost (exact COGS reversal); refund with method; return window setting (managers may exceed it, audited).
+  - **Tax** (`tax-rate.service.ts`): rates CRUD (single default, default must be active), per-product rate, inclusive or exclusive prices, off by default.
+  - Till search: name, SKU, brand, part numbers **and vehicles** (make / model / chassis / engine code, a year within the fitment range); exact SKU / barcode / part-number match first (a scan adds at once), then in-stock products.
+  - Sales list with date range and totals, sale detail (costs and profit only with `products.view_cost`), today's takings and gross profit (`reports.financial`).
+- Pages: **POS** (`/pos`, keyboard-first: F2 search, F4 customer, F8 cash, F9 complete; line and bill discounts as amount or %, customer search / quick add / walk-in name and phone, split payments, quick-tender buttons and change, cart kept in the browser and re-priced when restored, success dialog with receipt / A4 invoice), sales history, sale detail (print, void, return), return form, customer returns list and detail, **80 mm receipt**, **A4 (tax) invoice** with a VOID watermark, return receipt / credit note, Settings → Tax (tax switch, prices include tax, registration number, rates), return period in Sales settings, product tax rate field, dashboard "Sales today" and "Gross profit today", recent sales on the customer page, sale and return links in stock movements.
+- 8 API route files, all behind `withApi` with a permission.
+- Tests: 196 unit + 121 integration = 317. New: totals (rounding, cent-exact bill discount, inclusive/exclusive tax), discount limit (slack, bill share), return values (exact remainder, never more than left), validation; integration covering server pricing and the cost snapshot, `PRICES_CHANGED`, discount limit vs override, below-cost audit, all-shortages rollback, unsellable / unpriced / fractional products, payments and change, walk-ins vs customers, idempotency (parallel), **last unit sold once by two tills**, cost hiding and permissions, vehicle/part-number search, void reversal (re-averaging, reversal link, takings) and the same-day rule, partial returns refunding exactly, sellable vs damaged returns at the sale's cost, refund method, return window, tax on/off/inclusive/exclusive with rate snapshots, single default rate, DB guards, and ledger reconciliation.
+
+**Changes from the original plan**
+- **All Phase 5 sales are paid in full**; credit sales (and the customer ledger) come with Phase 6. Account credit on returns is therefore always 0 for now.
+- The client can't send a price at all; instead it sends the total it showed, and the sale is refused if prices changed meanwhile.
+- **Void only on the day of the sale**; later corrections are returns (closed days' takings never change).
+- Return period setting (default no limit), with a manager override.
+- Products without a selling price can't be sold.
+- Tax rates per product, prices inclusive or exclusive of tax (setting), registration number on tax invoices.
 
 ## Phase 6: Customer credit
 - Credit sale rules (limit, override), due dates.

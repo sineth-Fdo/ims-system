@@ -183,7 +183,48 @@ export function SalesRulesForm({ value, readOnly }: FormProps<"sales">) {
           inputMode="numeric"
           description="Used for invoice due dates when a customer has no own period."
         />
+        <TextField
+          control={form.control}
+          name="returnWindowDays"
+          label="Return period (days)"
+          type="number"
+          inputMode="numeric"
+          description="Customer returns are accepted this many days after the sale. 0 = no limit. Managers can still take later returns."
+        />
       </div>
+    </SettingCard>
+  );
+}
+
+export function TaxSettingsForm({ value, readOnly }: FormProps<"tax">) {
+  const { form, onSubmit } = useSettingForm("tax", value);
+  const enabled = form.watch("enabled");
+  return (
+    <SettingCard
+      title="Sales tax"
+      description="How tax (e.g. VAT) is charged at the till. Changes apply to new sales only; past invoices keep the tax they were charged."
+      readOnly={readOnly}
+      submitting={form.formState.isSubmitting}
+      dirty={form.formState.isDirty}
+      onSubmit={onSubmit}
+    >
+      <SwitchField
+        control={form.control}
+        name="enabled"
+        label="Charge sales tax"
+        description="Off: no tax is charged or shown. On: each product is taxed at its own rate, or the default rate below."
+      />
+      <SwitchField
+        control={form.control}
+        name="pricesIncludeTax"
+        label="Selling prices include tax"
+        description={
+          enabled
+            ? "On: the shelf price is what the customer pays and the tax is worked out of it. Off: tax is added on top of the price at the till."
+            : "Used once tax is switched on."
+        }
+      />
+      <TextField control={form.control} name="registrationNumber" label="Tax registration number (optional)" description="Printed on tax invoices and receipts." />
     </SettingCard>
   );
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { optionalText, paginationQuery, quantity, requiredText, uuid } from "./common";
+import { optionalText, paginationQuery, quantity, requiredText, uuid, withoutThousandsSeparators } from "./common";
 
 /** Shared by the adjustment form (browser) and the API (server). */
 
@@ -25,11 +25,12 @@ export const STOCK_TRANSACTION_TYPES = [
 /** Most lines one adjustment may carry (keeps each posting transaction short). */
 export const MAX_ADJUSTMENT_LINES = 200;
 
-/** A unit cost typed by a user: non-negative, at most 4 decimals (costs are kept to 4 dp). */
+/** A unit cost typed by a user: non-negative, at most 4 decimals (costs are kept to 4 dp). Commas are removed. */
 export const unitCost = z
   .string()
   .trim()
-  .regex(/^\d{1,10}(\.\d{1,4})?$/, "Enter a cost like 1250 or 1250.50");
+  .transform(withoutThousandsSeparators)
+  .pipe(z.string().regex(/^\d{1,10}(\.\d{1,4})?$/, "Enter a cost like 1250 or 1250.50"));
 
 export const optionalUnitCost = z
   .string()

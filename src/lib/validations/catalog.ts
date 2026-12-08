@@ -71,6 +71,8 @@ export const productInputSchema = z
     purchasePrice: optionalMoney,
     reorderLevel: quantity,
     status: z.enum(ProductStatus).default("ACTIVE"),
+    /** Sales tax rate; none = the default rate (used only while tax is switched on). */
+    taxRateId: optionalRef,
     /** Set after the user has seen and accepted the "same part number, other brand" warning. */
     confirmDuplicatePartNumber: z.boolean().default(false),
   })

@@ -6,7 +6,7 @@ import { withDbRetry } from "@/lib/db-errors";
 import { BusinessRuleError, ConflictError, fieldConflict, NotFoundError } from "@/lib/errors";
 import { requirePermission, type PermissionSubject } from "@/lib/permissions";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
-import { dec, roundMoney } from "@/lib/money";
+import { dec, formatAmount, roundMoney } from "@/lib/money";
 import { addDays, localDateString, parseDateOnly, toDateOnly } from "@/lib/dates";
 import { searchTokens } from "@/lib/catalog/normalize";
 import { isWholeNumber } from "@/lib/validations/common";
@@ -223,7 +223,7 @@ export async function receivePurchase(ctx: ServiceContext, id: string, input: Re
       if (input.payment) {
         paidAmount = dec(input.payment.amount);
         if (paidAmount.gt(grandTotal)) {
-          throw fieldError("OVERPAYMENT", "payment.amount", `The payment can't be more than the purchase total (${grandTotal.toFixed(2)}).`);
+          throw fieldError("OVERPAYMENT", "payment.amount", `The payment can't be more than the purchase total (${formatAmount(grandTotal)}).`);
         }
         methodId = (await activePaymentMethod(tx, input.payment.paymentMethodId, "payment.paymentMethodId")).id;
       }
