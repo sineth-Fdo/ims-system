@@ -6,7 +6,7 @@ import { withDbRetry } from "@/lib/db-errors";
 import { BusinessRuleError, ConflictError, NotFoundError } from "@/lib/errors";
 import { requirePermission, type PermissionSubject } from "@/lib/permissions";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
-import { dec, maxDecimal, minDecimal, roundMoney } from "@/lib/money";
+import { dec, formatAmount, maxDecimal, minDecimal, roundMoney } from "@/lib/money";
 import { searchTokens } from "@/lib/catalog/normalize";
 import { isWholeNumber } from "@/lib/validations/common";
 import { purchaseDue, purchasePaymentStatus } from "@/lib/purchases/totals";
@@ -115,7 +115,7 @@ export async function createPurchaseReturn(ctx: ServiceContext, input: PurchaseR
               throw fieldError(
                 "REFUND_DETAILS_REQUIRED",
                 "refund.paymentMethodId",
-                `These goods were already paid for: the supplier owes the shop ${refund.toFixed(2)}. Choose how the money is paid back.`,
+                `These goods were already paid for: the supplier owes the shop ${formatAmount(refund)}. Choose how the money is paid back.`,
                 { refundAmount: refund.toFixed(2) },
               );
             }

@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/forms/money-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { api, ApiError, errorMessage } from "@/lib/api/client";
@@ -171,7 +172,7 @@ function ReceiveDialog({
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field data-invalid={errors.amount ? true : undefined}>
                     <FieldLabel htmlFor="pay-amount">Amount paid</FieldLabel>
-                    <Input id="pay-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!errors.amount} className="tabular-nums" />
+                    <MoneyInput id="pay-amount" placeholder="0.00" value={amount} onValueChange={setAmount} aria-invalid={!!errors.amount} />
                     <FieldError errors={errors.amount ? [{ message: errors.amount }] : []} />
                   </Field>
                   <Field data-invalid={errors.method ? true : undefined}>

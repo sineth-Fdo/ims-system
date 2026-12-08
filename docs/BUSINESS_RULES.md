@@ -41,17 +41,20 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 
 | ID | Rule |
 |---|---|
-| SAL-01 | The client sends product IDs, quantities, requested discounts and payments only. The server loads current selling prices, applies the discount rules and computes all totals. |
-| SAL-02 | A sale completes only if **every** line has enough available stock at the sale location. Otherwise nothing is saved and the response lists the short products. |
-| SAL-03 | A sale is one DB transaction: number allocation, stock decrement, cost snapshot, items, payments, ledger entries and audit log. |
-| SAL-04 | Each sale request carries an `idempotencyKey`. A repeated request returns the original sale and never creates a second one. |
-| SAL-05 | Discounts (line or invoice) up to `sales.maxDiscountPercent` (setting, **default 10%**) are allowed for anyone with `sales.create`. Larger discounts need `sales.discount.override` (owner/manager). Selling below cost triggers a warning, not a block. **(default)** |
-| SAL-06 | Price and cost are snapshotted on `SaleItem`. Later price changes never alter past sales. |
-| SAL-07 | Walk-in sales (no customer) must be paid in full. Credit needs a registered customer. |
-| SAL-08 | Split payments are allowed (e.g. part cash, part card). For cash, tendered amount and change are recorded. |
-| SAL-09 | Voiding a completed sale requires `sales.void` (owner/manager) and a reason. It creates reversal stock transactions and reversal ledger entries and marks the sale `VOIDED`. Voiding is only allowed if no returns or payment allocations exist against the sale; otherwise a return must be used. **(default)** |
-| SAL-10 | Tax is computed per line from the product's tax rate or the default rate. **Default: tax disabled (0%)** until configured. |
-| SAL-11 | Rounding: each line is rounded half-up to 2 decimals; the document total is the sum of the rounded lines. |
+| SAL-01 | The client sends product IDs, quantities, requested discounts and payments only; there is no price field. The server loads current selling prices and tax rates, applies the discount rules and computes all totals. The till also sends the total it showed (`expectedTotal`): if the server's total differs (a price or tax rate changed meanwhile), the sale is refused with `PRICES_CHANGED` and the till refreshes, so the customer is never charged an amount the cashier didn't show. |
+| SAL-02 | A sale completes only if **every** line has enough available stock at the sale location. Otherwise nothing is saved and the response lists **all** the short products (with what is left). Stock never goes negative. |
+| SAL-03 | A sale is one DB transaction: number allocation, stock decrement, cost snapshot, items, payments and audit log. (Customer ledger entries arrive with credit sales, Phase 6.) |
+| SAL-04 | Each sale request carries an `idempotencyKey`. A repeated request returns the original sale and never creates a second one, even when both arrive at once. The same key from another user is refused. |
+| SAL-05 | Discounts (line or bill) up to `sales.maxDiscountPercent` (setting, **default 10%**) are allowed for anyone with `sales.create`. A line's discount is its own discount plus its share of the bill discount, as a percentage of its price (one cent of rounding slack). Larger discounts need `sales.discount_override` (owner/manager) and are recorded in the audit log. A discount can never exceed what it discounts. Selling below cost is allowed but recorded in the audit log; users who may see costs get a warning at the till. **(default)** |
+| SAL-06 | Price, tax rate, cost (the average cost the units left at) and product name/SKU are snapshotted on `SaleItem`. Later price, cost or rate changes never alter past sales. |
+| SAL-07 | Walk-in sales (no customer) must be paid in full. Credit needs a registered customer. **Phase 5: every sale is paid in full**; credit sales arrive with customer accounts (Phase 6). Inactive customers can't be sold to. |
+| SAL-08 | Split payments are allowed (up to 5, e.g. part cash, part card); they must add up to the bill exactly. Only cash can be handed over in excess: the tendered amount and the change are recorded. |
+| SAL-09 | Voiding a completed sale requires `sales.void` (owner/manager) and a reason. It puts each line's stock back at the exact cost it left at (a `SALE_VOID` movement pointing at the `SALE` movement it reverses) and marks the sale `VOIDED`; the sale stays in the history. Voiding is only allowed **on the day of the sale** (shop timezone) and if no returns exist against it; otherwise a return must be used, so a closed day's takings never change. A voided sale is final. **(default)** |
+| SAL-10 | Tax is computed per line from the product's tax rate, otherwise the default rate, otherwise 0. **Default: tax disabled (0%)** until configured. Prices either include tax (tax is worked out of the price: `net × r / (100 + r)`) or exclude it (added on top), per the `tax` setting. Tax is on the amount after discounts. |
+| SAL-11 | Rounding: each line is rounded half-up to 2 decimals; the document total is the sum of the rounded lines. The bill discount is shared across lines by value in whole cents (largest remainder), so the shares add up exactly. |
+| SAL-12 | A product can be sold only if it is active, not archived and has a selling price above 0 (`PRICE_NOT_SET` otherwise). Products sold in whole units can't be sold in fractions. |
+| SAL-13 | Sale amounts and lines can't be edited or deleted (DB guard triggers). Only the running returned / refunded amounts and the payment status change, or the sale is voided once. Corrections are returns. |
+| SAL-14 | Costs and profit are shown only to users with `products.view_cost` (sale detail) or `reports.financial` (dashboard profit). |
 
 ## Customer credit (CRD)
 
@@ -70,12 +73,13 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | ID | Rule |
 |---|---|
 | RET-01 | Every sales return references the original sale and sale lines. The returned quantity per line cannot exceed sold − already returned. |
-| RET-02 | The return value per unit is the original net unit price (after discount and tax share). It is never the current price. |
+| RET-02 | The return value per unit is what the customer paid for it (the line total ÷ the quantity sold, after discounts, tax included). It is never the current price. Returning everything left of a line gives back exactly what is left of its total, tax and cost, so a line returned in parts refunds exactly what it cost. |
 | RET-03 | Sellable returns go back to MAIN at the original unit cost (exact COGS reversal). Damaged returns go to DAMAGED. |
-| RET-04 | Settlement: for a credit customer, the return first reduces their outstanding balance (ACCOUNT_CREDIT); otherwise it is a cash refund. Walk-in returns are always cash refunds. |
+| RET-04 | Settlement: the return first reduces what is still owed on that sale (account credit, Phase 6); the rest is refunded, and the refund method is required. Phase 5 sales are paid in full, so the whole value is refunded. The till suggests the method most of the bill was paid with. |
 | RET-05 | A purchase return references the original purchase and lines. Quantity ≤ received − already returned, and it must be available at the chosen location (MAIN or DAMAGED). It leaves at the original landed cost. |
 | RET-06 | A purchase return first reduces what is still owed on its purchase (credit). Any value beyond that was already paid, so the supplier must refund it, and the refund method is required. The shop never holds a floating supplier credit. Returning the last units of a line credits exactly the value left on that line. |
 | RET-07 | Returns require a reason and the `returns.sales` or `returns.purchases` permission. |
+| RET-08 | Customer returns are accepted for `sales.returnWindowDays` days after the sale (setting, **default 0 = no limit**). After that only users with `sales.void` (managers) can take the return, and the audit log records it. Voided sales can't be returned. A product archived after the sale must be restored before it can come back into stock. |
 
 ## Reporting & costing (RPT)
 

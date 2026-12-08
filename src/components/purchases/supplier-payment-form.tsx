@@ -8,10 +8,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldError, FieldGroup } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyInput } from "@/components/forms/money-input";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { api, ApiError, errorMessage } from "@/lib/api/client";
 import { dec, formatAmount } from "@/lib/money";
@@ -152,11 +152,10 @@ export function SupplierPaymentForm({
         <CardContent>
           <FieldGroup className="grid gap-4 md:grid-cols-2">
             <SelectField control={form.control} name="supplierId" label="Supplier" options={suppliers.map((s) => ({ value: s.id, label: s.name }))} placeholder="Choose a supplier" />
-            <TextField
+            <MoneyField
               control={form.control}
               name="amount"
               label={`Amount (${currency})`}
-              inputMode="decimal"
               description={totalDue !== null ? `${formatAmount(totalDue)} owed in total` : undefined}
             />
             <SelectField control={form.control} name="paymentMethodId" label="Paid by" options={paymentMethods.map((m) => ({ value: m.id, label: m.name }))} />
@@ -224,14 +223,14 @@ export function SupplierPaymentForm({
                         <TableCell className="text-right">
                           {manual ? (
                             <Field data-invalid={splitErrors[key] ? true : undefined}>
-                              <Input
-                                inputMode="decimal"
+                              <MoneyInput
                                 aria-label={`Amount for ${d.number}`}
                                 aria-invalid={!!splitErrors[key]}
-                                className="text-right tabular-nums"
+                                className="text-right"
+                                placeholder="0.00"
                                 value={split[key] ?? ""}
-                                onChange={(e) => {
-                                  setSplit((s) => ({ ...s, [key]: e.target.value }));
+                                onValueChange={(v) => {
+                                  setSplit((s) => ({ ...s, [key]: v }));
                                   setSplitErrors(({ [key]: _gone, ...rest }) => (void _gone, rest));
                                 }}
                               />

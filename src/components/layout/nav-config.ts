@@ -19,6 +19,9 @@ import {
   WalletIcon,
   Undo2Icon,
   HandCoinsIcon,
+  MonitorSmartphoneIcon,
+  ReceiptIcon,
+  RotateCcwIcon,
   type LucideIcon,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions/keys";
@@ -35,6 +38,14 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Overview",
     items: [{ title: "Dashboard", href: "/dashboard", icon: LayoutDashboardIcon }],
+  },
+  {
+    label: "Sales",
+    items: [
+      { title: "Point of sale", href: "/pos", icon: MonitorSmartphoneIcon, permission: "sales.create" },
+      { title: "Sales", href: "/sales", icon: ReceiptIcon, permission: "sales.view" },
+      { title: "Customer returns", href: "/sales/returns", icon: RotateCcwIcon, permission: "sales.view" },
+    ],
   },
   {
     label: "Catalog",
@@ -108,4 +119,6 @@ export const SEGMENT_LABELS: Record<string, string> = {
   returns: "Returns",
   return: "Return goods",
   payables: "Owed to suppliers",
+  pos: "Point of sale",
+  sales: "Sales",
 };

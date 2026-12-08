@@ -142,7 +142,11 @@ export async function getProduct(user: PermissionSubject, id: string): Promise<P
 
 // ── Create / update ────────────────────────────────────────────────────────────
 
-async function assertRefsUsable(tx: TxClient, input: ProductInput, current?: { categoryId: string | null; brandId: string | null }) {
+async function assertRefsUsable(
+  tx: TxClient,
+  input: ProductInput,
+  current?: { categoryId: string | null; brandId: string | null; taxRateId: string | null },
+) {
   // Deactivated categories/brands can't be newly chosen, but a product may keep the one it already has.
   if (input.categoryId && input.categoryId !== current?.categoryId) {
     const category = await tx.category.findUnique({ where: { id: input.categoryId }, select: { isActive: true } });
@@ -153,6 +157,11 @@ async function assertRefsUsable(tx: TxClient, input: ProductInput, current?: { c
     const brand = await tx.brand.findUnique({ where: { id: input.brandId }, select: { isActive: true } });
     if (!brand) throw fieldConflict("brandId", "This brand no longer exists.");
     if (!brand.isActive) throw fieldConflict("brandId", "This brand is inactive.");
+  }
+  if (input.taxRateId && input.taxRateId !== current?.taxRateId) {
+    const rate = await tx.taxRate.findUnique({ where: { id: input.taxRateId }, select: { isActive: true } });
+    if (!rate) throw fieldConflict("taxRateId", "This tax rate no longer exists.");
+    if (!rate.isActive) throw fieldConflict("taxRateId", "This tax rate is inactive.");
   }
 }
 
@@ -199,6 +208,7 @@ function productData(input: ProductInput) {
     sellingPrice: input.sellingPrice,
     reorderLevel: input.reorderLevel,
     status: input.status,
+    taxRateId: input.taxRateId,
   };
 }
 

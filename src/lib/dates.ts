@@ -118,3 +118,10 @@ export function addDays(date: string, days: number): string {
 export function formatDateOnly(value: Date | string): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "medium" }).format(parseDateOnly(toDateOnly(value)));
 }
+
+/** The shop's today, the Monday that started this week and the 1st of this month (YYYY-MM-DD). */
+export function shopPeriods(timeZone = DEFAULT_TIMEZONE, at: Date = new Date()) {
+  const today = localDateString(at, timeZone);
+  const weekday = parseDateOnly(today).getUTCDay(); // 0 = Sunday
+  return { today, weekStart: addDays(today, -((weekday + 6) % 7)), monthStart: `${today.slice(0, 8)}01` };
+}

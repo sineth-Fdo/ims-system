@@ -59,6 +59,11 @@ model UserProfile {
   openingBalancesVoided   SupplierOpeningBalance[] @relation("OpeningBalanceVoidedBy")
   supplierLedgerEntries   SupplierLedgerEntry[]
 
+  salesSold            Sale[]        @relation("SaleSoldBy")
+  salesVoided          Sale[]        @relation("SaleVoidedBy")
+  salePaymentsReceived SalePayment[]
+  salesReturnsCreated  SalesReturn[]
+
   @@index([roleId])
   @@map("user_profile")
 }
@@ -120,6 +125,7 @@ model Branch {
 
   locations InventoryLocation[]
   purchases Purchase[]
+  sales     Sale[]
 
   @@map("branch")
 }
@@ -150,6 +156,8 @@ model InventoryLocation {
   adjustmentsTo     StockAdjustment[]  @relation("AdjustmentToLocation")
   purchases         Purchase[]
   purchaseReturns   PurchaseReturn[]
+  sales             Sale[]
+  salesReturnItems  SalesReturnItem[]
 
   @@unique([branchId, code])
   @@map("inventory_location")
@@ -179,8 +187,28 @@ model PaymentMethod {
 
   supplierPayments SupplierPayment[]
   purchaseRefunds  PurchaseReturn[]
+  salePayments     SalePayment[]
+  salesRefunds     SalesReturn[]
 
   @@map("payment_method")
+}
+
+/// Sales tax rates (VAT and the like). A product may name one; otherwise the default rate applies.
+/// Tax is only charged while the `tax` setting is enabled. Each sale line copies its rate, so
+/// changing or deactivating a rate never alters past sales. At most one default (constraint trigger).
+model TaxRate {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String   @unique
+  /// Percent, 0–100 (CHECK).
+  rate      Decimal  @db.Decimal(5, 2)
+  isDefault Boolean  @default(false) @map("is_default")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  products Product[]
+
+  @@map("tax_rate")
 }
 
 /// Key/value settings. Each key's JSON shape is validated by a zod schema in src/lib/settings.
@@ -326,6 +354,8 @@ model Product {
   /// Reference / last purchase price only. Never used for profit (that uses weighted average cost).
   purchasePrice          Decimal?      @map("purchase_price") @db.Decimal(14, 2)
   reorderLevel           Decimal       @default(0) @map("reorder_level") @db.Decimal(12, 3)
+  /// Sales tax rate for this product. NULL = the default rate (BUSINESS_RULES SAL-10).
+  taxRateId              String?       @map("tax_rate_id") @db.Uuid
   status                 ProductStatus @default(ACTIVE)
   archivedAt             DateTime?     @map("archived_at") @db.Timestamptz(6)
   createdById            String?       @map("created_by_id") @db.Uuid
@@ -334,6 +364,7 @@ model Product {
 
   category    Category?              @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   brand       Brand?                 @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  taxRate     TaxRate?               @relation(fields: [taxRateId], references: [id], onDelete: Restrict)
   createdBy   UserProfile?           @relation("ProductCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   partNumbers ProductPartNumber[]
   images      ProductImage[]
@@ -344,10 +375,13 @@ model Product {
   adjustmentItems     StockAdjustmentItem[]
   purchaseItems       PurchaseItem[]
   purchaseReturnItems PurchaseReturnItem[]
+  saleItems           SaleItem[]
+  salesReturnItems    SalesReturnItem[]
 
   /// The same part number twice for one brand is a duplicate. NULL brand or number never clash.
   @@unique([brandId, mpnNormalized])
   @@index([categoryId])
+  @@index([taxRateId])
   @@index([status, archivedAt])
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_name_trgm_idx")
   @@index([sku(ops: raw("gin_trgm_ops"))], type: Gin, map: "product_sku_trgm_idx")
@@ -554,6 +588,7 @@ model Supplier {
 }
 
 /// There is NO balance column: balances are derived from the customer ledger (Phase 6).
+/// Customers are optional on a sale: walk-in sales have none.
 model Customer {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// Generated: CUS-0001.
@@ -572,6 +607,9 @@ model Customer {
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  sales        Sale[]
+  salesReturns SalesReturn[]
 
   @@index([phone])
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "customer_name_trgm_idx")
@@ -632,11 +670,14 @@ model StockTransaction {
   /// quantityChange × unitCost, rounded to 2 decimals (same sign as quantityChange).
   totalCost             Decimal              @map("total_cost") @db.Decimal(14, 2)
   averageCostAfter      Decimal              @map("average_cost_after") @db.Decimal(14, 4)
-  /// Source document line. Exactly one source column is set (CHECK); later phases add
-  /// sale and customer-return lines.
+  /// Source document line. Exactly one source column is set (CHECK).
   stockAdjustmentItemId String?              @map("stock_adjustment_item_id") @db.Uuid
   purchaseItemId        String?              @map("purchase_item_id") @db.Uuid
   purchaseReturnItemId  String?              @map("purchase_return_item_id") @db.Uuid
+  /// SALE and SALE_VOID rows point at the sale line.
+  saleItemId            String?              @map("sale_item_id") @db.Uuid
+  salesReturnItemId     String?              @map("sales_return_item_id") @db.Uuid
+  /// SALE_VOID: the SALE movement it reverses.
   reversalOfId          BigInt?              @map("reversal_of_id")
   reason                String?
   createdById           String               @map("created_by_id") @db.Uuid
@@ -647,6 +688,8 @@ model StockTransaction {
   stockAdjustmentItem StockAdjustmentItem? @relation(fields: [stockAdjustmentItemId], references: [id], onDelete: Restrict)
   purchaseItem        PurchaseItem?        @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
   purchaseReturnItem  PurchaseReturnItem?  @relation(fields: [purchaseReturnItemId], references: [id], onDelete: Restrict)
+  saleItem            SaleItem?            @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  salesReturnItem     SalesReturnItem?     @relation(fields: [salesReturnItemId], references: [id], onDelete: Restrict)
   reversalOf          StockTransaction?    @relation("StockReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversals           StockTransaction[]   @relation("StockReversal")
   createdBy           UserProfile          @relation(fields: [createdById], references: [id], onDelete: Restrict)
@@ -658,6 +701,9 @@ model StockTransaction {
   @@index([stockAdjustmentItemId])
   @@index([purchaseItemId])
   @@index([purchaseReturnItemId])
+  @@index([saleItemId])
+  @@index([salesReturnItemId])
+  @@index([reversalOfId])
   @@map("stock_transaction")
 }
 
@@ -1028,4 +1074,211 @@ model SupplierLedgerEntry {
   @@index([openingBalanceId])
   @@index([createdAt])
   @@map("supplier_ledger_entry")
+}
+
+// ───────────────────────────── Sales & customer returns ─────────────────────────────
+// docs/DATABASE_DESIGN.md §3.8, BUSINESS_RULES SAL-01..15 and RET-01..04, RET-07.
+// A sale is written once, in one transaction, and never edited: prices, costs and tax are copied
+// onto its lines. The only later changes are the running returned / refunded totals and a void.
+
+enum SaleStatus {
+  /// Paid and posted: stock left the shop at its average cost.
+  COMPLETED
+  /// Cancelled on the day of sale: stock and money reversed. Kept for the record.
+  VOIDED
+}
+
+enum ReturnCondition {
+  /// Back on the shelf, ready to sell again.
+  SELLABLE
+  /// Faulty: goes to damaged stock (can't be sold; may go back to the supplier or be written off).
+  DAMAGED
+}
+
+/// A completed sale / tax invoice (INV-…).
+model Sale {
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceNumber    String        @unique @map("invoice_number")
+  branchId         String        @map("branch_id") @db.Uuid
+  /// Where the stock left from (the branch's sellable location).
+  locationId       String        @map("location_id") @db.Uuid
+  /// NULL for a walk-in sale (which must be paid in full).
+  customerId       String?       @map("customer_id") @db.Uuid
+  /// Optional name / phone for a walk-in customer, printed on the receipt.
+  walkInName       String?       @map("walk_in_name")
+  walkInPhone      String?       @map("walk_in_phone")
+  status           SaleStatus    @default(COMPLETED)
+  /// Σ line gross amounts (quantity × selling price).
+  subtotal         Decimal       @db.Decimal(14, 2)
+  /// The discount typed on the whole bill (shared across the lines by value).
+  discountAmount   Decimal       @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  /// Line discounts + the bill discount.
+  discountTotal    Decimal       @default(0) @map("discount_total") @db.Decimal(14, 2)
+  taxTotal         Decimal       @default(0) @map("tax_total") @db.Decimal(14, 2)
+  /// What the customer pays: subtotal − discounts (+ tax when prices exclude it).
+  grandTotal       Decimal       @map("grand_total") @db.Decimal(14, 2)
+  /// Copied from the tax setting at the time of sale.
+  pricesIncludeTax Boolean       @map("prices_include_tax")
+  /// Σ line costs: the cost of goods sold, at average cost when sold.
+  costTotal        Decimal       @map("cost_total") @db.Decimal(14, 2)
+  /// Σ payments taken (after change).
+  paidAmount       Decimal       @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  /// Σ value of goods the customer returned.
+  returnedAmount   Decimal       @default(0) @map("returned_amount") @db.Decimal(14, 2)
+  /// Money paid back to the customer for returns.
+  refundedAmount   Decimal       @default(0) @map("refunded_amount") @db.Decimal(14, 2)
+  /// Derived from the amounts (same rule as purchases, PUR-07); stored for filtering.
+  paymentStatus    PaymentStatus @map("payment_status")
+  /// Currency code at the time of sale.
+  currency         String
+  notes            String?
+  /// Sent by the till; a repeated submit returns the sale already made (SAL-04).
+  idempotencyKey   String        @unique @map("idempotency_key") @db.Uuid
+  soldById         String        @map("sold_by_id") @db.Uuid
+  soldAt           DateTime      @default(now()) @map("sold_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  voidedAt         DateTime?     @map("voided_at") @db.Timestamptz(6)
+  voidedById       String?       @map("voided_by_id") @db.Uuid
+  voidReason       String?       @map("void_reason")
+
+  branch   Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  customer Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  soldBy   UserProfile       @relation("SaleSoldBy", fields: [soldById], references: [id], onDelete: Restrict)
+  voidedBy UserProfile?      @relation("SaleVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  items    SaleItem[]
+  payments SalePayment[]
+  returns  SalesReturn[]
+
+  @@index([soldAt])
+  @@index([customerId, soldAt])
+  @@index([soldById, soldAt])
+  @@index([status, soldAt])
+  @@map("sale")
+}
+
+/// One product on a sale. Name, SKU, price, tax and cost are copies (SAL-06). Append-only.
+model SaleItem {
+  id                String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  saleId            String  @map("sale_id") @db.Uuid
+  productId         String  @map("product_id") @db.Uuid
+  productName       String  @map("product_name")
+  sku               String
+  unit              String
+  quantity          Decimal @db.Decimal(12, 3)
+  /// The product's selling price at the time of sale.
+  unitPrice         Decimal @map("unit_price") @db.Decimal(14, 2)
+  /// round(quantity × unitPrice, 2).
+  grossAmount       Decimal @map("gross_amount") @db.Decimal(14, 2)
+  /// Discount typed on this line.
+  discountAmount    Decimal @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  /// This line's share of the bill discount (by value, in whole cents).
+  billDiscountShare Decimal @default(0) @map("bill_discount_share") @db.Decimal(14, 2)
+  /// Percent applied (0 when tax is off).
+  taxRate           Decimal @default(0) @map("tax_rate") @db.Decimal(5, 2)
+  taxAmount         Decimal @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  /// What the customer pays for the line, tax included.
+  lineTotal         Decimal @map("line_total") @db.Decimal(14, 2)
+  /// Average cost per unit when sold (the cost of goods sold).
+  unitCost          Decimal @map("unit_cost") @db.Decimal(14, 4)
+  /// round(quantity × unitCost, 2).
+  lineCost          Decimal @map("line_cost") @db.Decimal(14, 2)
+  sortOrder         Int     @default(0) @map("sort_order")
+
+  sale              Sale               @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  returnItems       SalesReturnItem[]
+  stockTransactions StockTransaction[]
+
+  @@unique([saleId, productId])
+  @@index([productId])
+  @@map("sale_item")
+}
+
+/// Money taken at the counter for a sale (split payments are several rows). Append-only.
+model SalePayment {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  saleId          String   @map("sale_id") @db.Uuid
+  paymentMethodId String   @map("payment_method_id") @db.Uuid
+  /// The part of the bill this payment covers.
+  amount          Decimal  @db.Decimal(14, 2)
+  /// Cash only: what the customer handed over (= amount + change).
+  tenderedAmount  Decimal? @map("tendered_amount") @db.Decimal(14, 2)
+  changeAmount    Decimal  @default(0) @map("change_amount") @db.Decimal(14, 2)
+  /// Card slip or transfer reference.
+  reference       String?
+  receivedById    String   @map("received_by_id") @db.Uuid
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  sale          Sale          @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  paymentMethod PaymentMethod @relation(fields: [paymentMethodId], references: [id], onDelete: Restrict)
+  receivedBy    UserProfile   @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+
+  @@index([saleId])
+  @@index([paymentMethodId, receivedAt])
+  @@map("sale_payment")
+}
+
+/// Goods a customer brought back (SR-…). Append-only (RET-01..04).
+model SalesReturn {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  returnNumber    String   @unique @map("return_number")
+  saleId          String   @map("sale_id") @db.Uuid
+  customerId      String?  @map("customer_id") @db.Uuid
+  reason          String
+  notes           String?
+  /// Value of the goods returned, at what the customer paid for them (tax included).
+  totalAmount     Decimal  @map("total_amount") @db.Decimal(14, 2)
+  /// Tax included in totalAmount.
+  taxAmount       Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  /// Cost of the goods coming back (reverses the cost of goods sold).
+  costAmount      Decimal  @map("cost_amount") @db.Decimal(14, 2)
+  /// Taken off what the customer still owes (credit sales, Phase 6). 0 until then.
+  creditAmount    Decimal  @default(0) @map("credit_amount") @db.Decimal(14, 2)
+  /// Paid back to the customer.
+  refundAmount    Decimal  @map("refund_amount") @db.Decimal(14, 2)
+  refundMethodId  String?  @map("refund_method_id") @db.Uuid
+  refundReference String?  @map("refund_reference")
+  idempotencyKey  String   @unique @map("idempotency_key") @db.Uuid
+  createdById     String   @map("created_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sale         Sale              @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  customer     Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  refundMethod PaymentMethod?    @relation(fields: [refundMethodId], references: [id], onDelete: Restrict)
+  createdBy    UserProfile       @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items        SalesReturnItem[]
+
+  @@index([saleId])
+  @@index([customerId, createdAt])
+  @@index([createdAt])
+  @@map("sales_return")
+}
+
+model SalesReturnItem {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  returnId   String          @map("return_id") @db.Uuid
+  saleItemId String          @map("sale_item_id") @db.Uuid
+  productId  String          @map("product_id") @db.Uuid
+  quantity   Decimal         @db.Decimal(12, 3)
+  /// What the customer gets back for these units (their share of the line total, RET-02).
+  lineTotal  Decimal         @map("line_total") @db.Decimal(14, 2)
+  taxAmount  Decimal         @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  /// The sale line's unit cost: stock comes back at exactly what it left at (RET-03).
+  unitCost   Decimal         @map("unit_cost") @db.Decimal(14, 4)
+  lineCost   Decimal         @map("line_cost") @db.Decimal(14, 2)
+  condition  ReturnCondition
+  /// Where the goods went: the sellable location or damaged stock.
+  locationId String          @map("location_id") @db.Uuid
+
+  salesReturn       SalesReturn        @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  saleItem          SaleItem           @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location          InventoryLocation  @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  stockTransactions StockTransaction[]
+
+  @@unique([returnId, saleItemId])
+  @@index([saleItemId])
+  @@index([productId])
+  @@map("sales_return_item")
 }

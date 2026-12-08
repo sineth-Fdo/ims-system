@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import { TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyField, TextareaField, TextField } from "@/components/forms/fields";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { api } from "@/lib/api/client";
 import { openingBalanceSchema } from "@/lib/validations/purchases";
@@ -43,7 +43,7 @@ export function OpeningBalanceButton({ supplierId, supplierName, today }: { supp
               </DialogDescription>
             </DialogHeader>
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <TextField control={form.control} name="amount" label="Amount owed" inputMode="decimal" autoFocus />
+              <MoneyField control={form.control} name="amount" label="Amount owed" autoFocus />
               <TextField control={form.control} name="asOfDate" label="As of" placeholder="YYYY-MM-DD" />
               <div className="sm:col-span-2">
                 <TextareaField control={form.control} name="notes" label="Notes (optional)" rows={2} />

@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/forms/money-input";
+import { formatAmount } from "@/lib/money";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -119,13 +121,12 @@ export function OpeningStockForm({ rows, canSetCost, locationName }: { rows: Ope
                 </TableCell>
                 {canSetCost && (
                   <TableCell>
-                    <Input
-                      inputMode="decimal"
-                      className="text-right tabular-nums"
+                    <MoneyInput
+                      className="text-right"
                       aria-label={`Cost per unit of ${r.name}`}
-                      placeholder={r.purchasePrice ?? "Required"}
+                      placeholder={r.purchasePrice ? formatAmount(r.purchasePrice) : "Required"}
                       value={entry(r.id).unitCost}
-                      onChange={(e) => set(r.id, { unitCost: e.target.value })}
+                      onValueChange={(v) => set(r.id, { unitCost: v })}
                     />
                   </TableCell>
                 )}

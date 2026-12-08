@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/forms/money-input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { SelectField, TextareaField, TextField } from "@/components/forms/fields";
@@ -188,13 +189,15 @@ export function AdjustmentForm({
                               name={`lines.${index}.unitCost`}
                               render={({ field: f, fieldState }) => (
                                 <Field data-invalid={fieldState.invalid || undefined}>
-                                  <Input
-                                    {...f}
-                                    value={f.value ?? ""}
-                                    inputMode="decimal"
+                                  <MoneyInput
+                                    name={f.name}
+                                    ref={f.ref}
+                                    value={f.value}
+                                    onValueChange={f.onChange}
+                                    onBlur={f.onBlur}
                                     aria-label={`Cost per unit for ${product.name}`}
                                     aria-invalid={fieldState.invalid}
-                                    className="text-right tabular-nums"
+                                    className="text-right"
                                   />
                                   <FieldError errors={[fieldState.error]} />
                                 </Field>

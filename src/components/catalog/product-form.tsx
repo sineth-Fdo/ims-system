@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import { SelectField, SwitchField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyField, SelectField, SwitchField, TextareaField, TextField } from "@/components/forms/fields";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { api, ApiError } from "@/lib/api/client";
@@ -32,7 +32,10 @@ export type EditableProduct = {
   purchasePrice: string | null;
   reorderLevel: string;
   status: "ACTIVE" | "INACTIVE";
+  taxRateId: string | null;
 };
+
+export type TaxRateChoices = { enabled: boolean; defaultLabel: string; options: Option[] };
 
 /**
  * Create and edit form. Prices are typed as text and sent as strings, so they never pass
@@ -42,12 +45,14 @@ export function ProductForm({
   product,
   categories,
   brands,
+  taxRates,
   defaultReorderLevel,
   showCost,
 }: {
   product?: EditableProduct;
   categories: Option[];
   brands: Option[];
+  taxRates: TaxRateChoices;
   defaultReorderLevel: number;
   showCost: boolean;
 }) {
@@ -65,6 +70,7 @@ export function ProductForm({
     purchasePrice: product?.purchasePrice ?? "",
     reorderLevel: product?.reorderLevel ?? String(defaultReorderLevel),
     status: product?.status ?? "ACTIVE",
+    taxRateId: product?.taxRateId ?? NONE,
     confirmDuplicatePartNumber: false,
   };
   const { form, submit } = useApiForm(productInputSchema, defaults);
@@ -138,14 +144,12 @@ export function ProductForm({
           </CardHeader>
           <CardContent>
             <FieldGroup className="grid gap-4 md:grid-cols-2">
-              <TextField control={form.control} name="sellingPrice" label="Selling price" inputMode="decimal" placeholder="0.00" />
+              <MoneyField control={form.control} name="sellingPrice" label="Selling price" />
               {showCost && (
-                <TextField
+                <MoneyField
                   control={form.control}
                   name="purchasePrice"
                   label="Purchase price (optional)"
-                  inputMode="decimal"
-                  placeholder="0.00"
                   description="For reference only. Profit uses the average cost of received stock."
                 />
               )}
@@ -162,6 +166,17 @@ export function ProductForm({
                 name="allowFractionalQty"
                 label="Sell in fractions"
                 description="For example 2.5 L of oil or 1.5 m of hose. Off = whole units only."
+              />
+              <SelectField
+                control={form.control}
+                name="taxRateId"
+                label="Tax rate"
+                options={[{ value: NONE, label: taxRates.defaultLabel }, ...taxRates.options]}
+                description={
+                  taxRates.enabled
+                    ? "Charged at the till. Leave on the default unless this product is taxed differently."
+                    : "Tax is switched off in Settings, so no tax is charged yet."
+                }
               />
               <SelectField
                 control={form.control}

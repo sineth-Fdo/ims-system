@@ -12,7 +12,8 @@ import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoneyInput } from "@/components/forms/money-input";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { ProductPicker } from "@/components/inventory/product-picker";
 import { api } from "@/lib/api/client";
@@ -45,21 +46,47 @@ function previewTotals(values: Partial<PurchaseFormValues>): PurchaseTotals | nu
   return purchaseTotalsProblems(input).length ? null : computePurchaseTotals(input);
 }
 
-function NumberCell<T extends PurchaseFormValues>({ control, name, label, width = "w-28" }: { control: Control<T>; name: FieldPath<T>; label: string; width?: string }) {
+function NumberCell<T extends PurchaseFormValues>({
+  control,
+  name,
+  label,
+  width = "w-28",
+  money = false,
+}: {
+  control: Control<T>;
+  name: FieldPath<T>;
+  label: string;
+  width?: string;
+  /** An amount: shown with commas and two decimals. */
+  money?: boolean;
+}) {
   return (
     <Controller
       control={control}
       name={name}
       render={({ field, fieldState }) => (
         <Field data-invalid={fieldState.invalid || undefined} className={width}>
-          <Input
-            {...field}
-            value={(field.value as string | null | undefined) ?? ""}
-            inputMode="decimal"
-            aria-label={label}
-            aria-invalid={fieldState.invalid}
-            className="text-right tabular-nums"
-          />
+          {money ? (
+            <MoneyInput
+              name={field.name}
+              ref={field.ref}
+              value={field.value as string | null | undefined}
+              onValueChange={field.onChange}
+              onBlur={field.onBlur}
+              aria-label={label}
+              aria-invalid={fieldState.invalid}
+              className="text-right"
+            />
+          ) : (
+            <Input
+              {...field}
+              value={(field.value as string | null | undefined) ?? ""}
+              inputMode="decimal"
+              aria-label={label}
+              aria-invalid={fieldState.invalid}
+              className="text-right tabular-nums"
+            />
+          )}
           <FieldError errors={[fieldState.error]} />
         </Field>
       )}
@@ -215,10 +242,10 @@ export function PurchaseForm({
                           <NumberCell control={form.control} name={`lines.${index}.quantity`} label={`Quantity of ${name}`} />
                         </TableCell>
                         <TableCell>
-                          <NumberCell control={form.control} name={`lines.${index}.unitCost`} label={`Unit price of ${name}`} width="w-32" />
+                          <NumberCell control={form.control} name={`lines.${index}.unitCost`} label={`Unit price of ${name}`} width="w-32" money />
                         </TableCell>
                         <TableCell>
-                          <NumberCell control={form.control} name={`lines.${index}.discount`} label={`Discount on ${name}`} />
+                          <NumberCell control={form.control} name={`lines.${index}.discount`} label={`Discount on ${name}`} money />
                         </TableCell>
                         <TableCell className="pt-4 text-right tabular-nums">{line ? formatAmount(line.lineTotal) : "—"}</TableCell>
                         <TableCell className="hidden pt-4 text-right text-muted-foreground tabular-nums lg:table-cell">{line ? formatAmount(line.landedUnitCost) : "—"}</TableCell>
@@ -260,7 +287,7 @@ export function PurchaseForm({
                     </Field>
                   )}
                 />
-                <NumberCell control={form.control} name={`charges.${index}.amount`} label={`Charge ${index + 1} amount`} width="w-36" />
+                <NumberCell control={form.control} name={`charges.${index}.amount`} label={`Charge ${index + 1} amount`} width="w-36" money />
                 <Button type="button" variant="ghost" size="icon" onClick={() => chargeArray.remove(index)} aria-label={`Remove charge ${index + 1}`}>
                   <Trash2Icon />
                 </Button>
@@ -276,8 +303,8 @@ export function PurchaseForm({
               <PlusIcon /> Add a charge
             </Button>
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <TextField control={form.control} name="taxAmount" label="Tax on the bill (optional)" inputMode="decimal" />
-              <TextField control={form.control} name="discountAmount" label="Discount on the bill (optional)" inputMode="decimal" />
+              <MoneyField control={form.control} name="taxAmount" label="Tax on the bill (optional)" />
+              <MoneyField control={form.control} name="discountAmount" label="Discount on the bill (optional)" />
             </FieldGroup>
           </CardContent>
         </Card>

@@ -184,17 +184,24 @@ Supplier balance = `SUM(amount)`. The reconciliation `findSupplierBalanceMismatc
 Lock order in every purchase-side transaction: supplier row (`FOR UPDATE`) → purchase (`FOR UPDATE`) → products (`FOR SHARE`, id order) → inventory levels (product id order).
 
 ### 3.8 Sales
-**Sale.** `invoiceNumber` (unique), `branchId`, `locationId`, `customerId?`, `walkInName?`, `walkInPhone?`, `status` `COMPLETED | VOIDED`, `subtotal`, `discountTotal`, `taxTotal`, `grandTotal`, `costTotal` (COGS snapshot), `paymentStatus`, `dueDate?`, `currencyCode`, `notes?`, `idempotencyKey` (unique), `soldById`, `soldAt`, `voidedAt?`, `voidedById?`, `voidReason?`.
-CHECK: if `customerId IS NULL` then `paymentStatus = 'PAID'` (walk-ins cannot take credit).
+*(Phase 5, migration `sales_pos`.)*
 
-**SaleItem.** `saleId`, `productId`, `productName` and `sku` (snapshots), `quantity`, `listPrice` (product price at sale time), `unitPrice`, `discountAmount`, `taxRate`, `taxAmount`, `lineTotal`, `unitCost` (WAC at the moment of sale), `lineCost`.
-Historical prices and costs never change when product prices change later.
+**Sale.** `invoiceNumber` (unique, `INV-2026-000001`), `branchId`, `locationId` (the shop floor), `customerId?`, `walkInName?`, `walkInPhone?`, `status` `COMPLETED | VOIDED`, `subtotal` (Σ line gross), `discountAmount` (the bill discount), `discountTotal` (line + bill discounts), `taxTotal`, `grandTotal`, `pricesIncludeTax` (how tax was applied, snapshotted), `costTotal` (COGS snapshot), `paidAmount`, `returnedAmount`, `refundedAmount`, `paymentStatus`, `currency`, `notes?`, `idempotencyKey` (unique), `soldById`, `soldAt`, `voidedAt?`, `voidedById?`, `voidReason?`. (`dueDate` arrives with credit sales, Phase 6.)
+CHECKs: amounts ≥ 0; `grandTotal = subtotal − discountTotal (+ taxTotal when prices exclude tax)`; `returned ≤ grand`; `refunded ≤ paid`; no overpayment (`grand − returned − paid + refunded ≥ 0`); `paymentStatus` derived from the amounts while COMPLETED (same rule as purchases); walk-ins (`customerId IS NULL`) must be PAID and only walk-ins have walk-in details; void fields all set exactly when VOIDED; 3-letter currency.
+Guard trigger `sale_guard()`: never deleted; VOIDED is final; otherwise only the running amounts (paid / returned / refunded / payment status) may change, or the void fields when voiding.
 
-**PaymentMethod.** `code` (unique), `name`, `kind` `CASH | CARD | BANK_TRANSFER | CHEQUE | OTHER`, `isActive`, `sortOrder`. Seeded with Cash, Card and Bank Transfer, and configurable in settings.
-**SalePayment.** Tenders taken at the counter: `saleId`, `paymentMethodId`, `amount`, `tenderedAmount?`, `changeAmount?`, `reference?`, `receivedById`, `receivedAt`.
+**SaleItem** (append-only). `saleId`, `productId`, `productName`, `sku` and `unit` (snapshots), `quantity`, `unitPrice` (the product's price at sale time), `grossAmount` (= round(qty × price, 2)), `discountAmount` (the line's own), `billDiscountShare`, `taxRate` (snapshot), `taxAmount`, `lineTotal` (what the customer pays for the line), `unitCost` (WAC at the moment of sale), `lineCost` (= round(qty × unitCost, 2)), `sortOrder`. Unique (`saleId`, `productId`). CHECKs enforce each formula.
+Historical prices, rates and costs never change when product prices change later.
 
-**SalesReturn.** `returnNumber`, `saleId`, `customerId?`, `reason`, `subtotal`, `settlement` `CASH_REFUND | ACCOUNT_CREDIT`, `refundAmount`, `processedById`, `createdAt`.
-**SalesReturnItem.** `salesReturnId`, `saleItemId`, `productId`, `quantity`, `unitPrice` (from the original line, net of discount), `lineTotal`, `unitCost` (from the original line, which reverses COGS exactly), `condition` `SELLABLE | DAMAGED`, `toLocationId`.
+**PaymentMethod.** `code` (unique), `name`, `kind` `CASH | CARD | BANK_TRANSFER | CHEQUE | OTHER`, `isActive`, `isSystem`, `sortOrder`. Seeded with Cash, Card and Bank Transfer, and configurable in settings.
+**SalePayment** (append-only). Tenders taken at the counter: `saleId`, `paymentMethodId`, `amount` (> 0, the part of the bill it covers), `tenderedAmount?` (cash only), `changeAmount` (CHECK `tendered = amount + change`, or no tender and no change), `reference?`, `receivedById`, `receivedAt`.
+
+**SalesReturn** (append-only). `returnNumber` (`SR-…`), `saleId`, `customerId?`, `reason`, `notes?`, `totalAmount` (value at what the customer paid, tax included), `taxAmount`, `costAmount` (COGS reversed), `creditAmount` (off what is owed: 0 until credit sales), `refundAmount`, `refundMethodId?` (required exactly when something is refunded), `refundReference?`, `idempotencyKey`, `createdById`, `createdAt`. CHECK `total = credit + refund`.
+**SalesReturnItem** (append-only). `returnId`, `saleItemId`, `productId`, `quantity`, `lineTotal`, `taxAmount`, `unitCost` (from the original line, which reverses COGS exactly), `lineCost`, `condition` `SELLABLE | DAMAGED`, `locationId` (shop floor or damaged stock). Unique (`returnId`, `saleItemId`).
+
+Stock: each sale line writes one `SALE` movement (`saleItemId`); a void writes a `SALE_VOID` movement on the same `saleItemId` with `reversalOfId` = the `SALE` movement; a return line writes a `SALE_RETURN` movement (`salesReturnItemId`). A CHECK ties each of these source columns to its movement types.
+
+Lock order in every sale-side transaction: idempotency advisory lock → sale (`FOR UPDATE`, voids and returns) → customer → products (`FOR SHARE`, id order) → inventory levels (`FOR UPDATE`, product id order).
 
 ### 3.9 Customer credit
 **CustomerPayment.** `receiptNumber` (unique), `customerId`, `amount`, `paymentMethodId`, `receivedAt`, `reference?`, `notes?`, `status` `POSTED | VOIDED`, `idempotencyKey`, `receivedById`.
@@ -207,7 +214,7 @@ Historical prices and costs never change when product prices change later.
 
 ### 3.10 System
 **SystemSetting.** `key` (unique), `value` jsonb, `updatedById`, `updatedAt`. Each key has a zod schema in code (`shop.profile`, `shop.logo`, `currency`, `timezone`, `invoice.numbering`, `tax.default`, `inventory.defaultReorderLevel`, `sales.maxDiscountPercent`…).
-**TaxRate.** `name`, `rate` numeric(5,2), `isDefault`, `isActive`. *Added in Phase 5, where tax is first used. It was briefly part of the foundation migration and was then removed by a follow-up migration.*
+**TaxRate.** `name` (unique), `rate` numeric(5,2) 0–100, `isDefault` (at most one, deferred constraint trigger; the default must be active), `isActive`. `Product.taxRateId?` names a product's own rate; otherwise the default applies, and nothing while the `tax` setting is off. *Added in Phase 5, where tax is first used. It was briefly part of the foundation migration and was then removed by a follow-up migration.*
 **DocumentSequence.** `key` (`SALE`, `PURCHASE`, …), `period` (`2026` for yearly reset, `ALL` otherwise), `nextValue`; PK(`key`, `period`). Prefix and padding come from the `numbering` setting when a number is formatted.
 **AuditLog** (append-only). `id` bigint identity, `userId?`, `action` (`product.updated`…), `entityType`, `entityId?`, `changes` jsonb (before/after diff), `ipAddress?`, `userAgent?`, `requestId?`, `createdAt`; indexes on (`entityType`, `entityId`), (`userId`, `createdAt`) and `createdAt`.
 **RateLimitBucket.** `key`, `windowStart`, `count`; PK(`key`, `windowStart`).
@@ -228,6 +235,7 @@ Historical prices and costs never change when product prices change later.
 2. Unique SKU, barcode, every document number, every `idempotencyKey`, and (supplier, supplier invoice number).
 3. Trigger `forbid_update_delete()` on `stock_transaction`, `stock_adjustment`, `stock_adjustment_item`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1; stock tables: Phase 3; `supplier_ledger_entry`, `supplier_payment_allocation`, `purchase_return`, `purchase_return_item`: Phase 4. `customer_ledger_entry` gets it in Phase 6.)*
 3b. Guard triggers on documents that change state *(Phase 4)*: `purchase` (never deleted; cancelled is final; once received only the paid / returned / refunded amounts and payment status may change), `purchase_item` and `purchase_charge` (draft only), `supplier_payment` (only POSTED → VOIDED), `supplier_opening_balance` (only its paid amount and void fields).
+3c. *(Phase 5)* `sale_guard()` on `sale` (see 3.8); append-only and no-truncate on `sale_item`, `sale_payment`, `sales_return`, `sales_return_item`; no-truncate on `sale`. Formula CHECKs on sale lines and totals, and on tax rates.
 4a. "At most one default" rules (default branch, default location per branch) use deferred constraint triggers (`enforce_single_default()`) instead of partial unique indexes, because Prisma's index diffing would try to drop indexes it doesn't model.
 4. CHECK constraints: amounts ≥ 0 on document lines, `quantity > 0` on lines, `quantityChange <> 0`, exactly one source FK per stock transaction, walk-in sales must be fully paid.
 5. FKs use `ON DELETE RESTRICT` throughout. Only owned child rows of *draft* purchases cascade.

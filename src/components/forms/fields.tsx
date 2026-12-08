@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { MoneyInput } from "./money-input";
 
 /**
  * Form fields bound to react-hook-form. Each one renders label, control, help text and
@@ -132,6 +133,43 @@ export function SwitchField<T extends FieldValues>({ control, name, label, descr
             <FieldLabel htmlFor={name}>{label}</FieldLabel>
             {description && <FieldDescription>{description}</FieldDescription>}
           </div>
+          <FieldError errors={[fieldState.error]} />
+        </Field>
+      )}
+    />
+  );
+}
+
+/** An amount: shown as "12,345.50", stored in the form as "12345.50". */
+export function MoneyField<T extends FieldValues>({
+  control,
+  name,
+  label,
+  description,
+  disabled,
+  placeholder = "0.00",
+  autoFocus,
+}: BaseProps<T> & { placeholder?: string; autoFocus?: boolean }) {
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field, fieldState }) => (
+        <Field data-invalid={fieldState.invalid || undefined}>
+          <FieldLabel htmlFor={name}>{label}</FieldLabel>
+          <MoneyInput
+            id={name}
+            name={field.name}
+            ref={field.ref}
+            placeholder={placeholder}
+            autoFocus={autoFocus}
+            disabled={disabled}
+            aria-invalid={fieldState.invalid}
+            value={field.value as string | null | undefined}
+            onValueChange={field.onChange}
+            onBlur={field.onBlur}
+          />
+          {description && <FieldDescription>{description}</FieldDescription>}
           <FieldError errors={[fieldState.error]} />
         </Field>
       )}

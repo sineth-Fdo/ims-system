@@ -11,6 +11,7 @@ import { getProduct } from "@/services/product.service";
 import { listBrandOptions } from "@/services/brand.service";
 import { listCategoryOptions } from "@/services/category.service";
 import { getSetting } from "@/services/settings.service";
+import { listTaxRateOptions } from "@/services/tax-rate.service";
 
 export const metadata: Metadata = { title: "Edit product" };
 
@@ -25,9 +26,10 @@ export default async function EditProductPage({ params }: PageProps<"/products/[
   });
   if (product.archivedAt) redirect(`/products/${product.id}`);
 
-  const [categories, brands, inventory] = await Promise.all([
+  const [categories, brands, taxRates, inventory] = await Promise.all([
     listCategoryOptions(user, product.categoryId),
     listBrandOptions(user, product.brandId),
+    listTaxRateOptions(user, product.taxRateId),
     getSetting("inventory"),
   ]);
   return (
@@ -48,9 +50,11 @@ export default async function EditProductPage({ params }: PageProps<"/products/[
           purchasePrice: product.purchasePrice?.toFixed(2) ?? null,
           reorderLevel: product.reorderLevel.toString(),
           status: product.status,
+          taxRateId: product.taxRateId,
         }}
         categories={categories}
         brands={brands}
+        taxRates={taxRates}
         defaultReorderLevel={inventory.defaultReorderLevel}
         showCost={can(user, "products.view_cost")}
       />

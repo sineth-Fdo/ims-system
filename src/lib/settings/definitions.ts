@@ -83,10 +83,25 @@ export const SETTINGS = {
   sales: {
     label: "Sales & credit",
     schema: z.object({
+      /** Largest discount (line + share of the bill discount, % of the price) without sales.discount_override. */
       maxDiscountPercent: z.number().min(0).max(100),
       defaultCreditDays: z.number().int().min(0).max(365),
+      /** Customer returns are accepted for this many days after the sale (0 = no limit). Managers may go beyond it. */
+      returnWindowDays: z.number().int().min(0).max(3650).default(0),
     }),
-    defaults: { maxDiscountPercent: 10, defaultCreditDays: 30 },
+    defaults: { maxDiscountPercent: 10, defaultCreditDays: 30, returnWindowDays: 0 },
+  },
+  tax: {
+    label: "Sales tax",
+    schema: z.object({
+      /** Off (default): no tax is charged and invoices don't show tax. */
+      enabled: z.boolean(),
+      /** On: selling prices already include tax (it is worked out of the price). Off: tax is added on top. */
+      pricesIncludeTax: z.boolean(),
+      /** VAT / tax registration number, printed on tax invoices. */
+      registrationNumber: optionalText(60),
+    }),
+    defaults: { enabled: false, pricesIncludeTax: true, registrationNumber: null },
   },
 } as const;
 

@@ -10,8 +10,8 @@ import { findLedgerMismatches } from "@/repositories/inventory.repository";
 
 /**
  * Reading stock (docs/DATABASE_DESIGN.md §3.6). Changing stock happens only in
- * stock-adjustment.service.ts, purchase.service.ts and purchase-return.service.ts (and, later,
- * sales) through the inventory repository.
+ * stock-adjustment.service.ts, purchase.service.ts, purchase-return.service.ts, sale.service.ts and
+ * sales-return.service.ts, through the inventory repository.
  *
  * Cost visibility: quantities are shown to everyone with inventory.view; average costs and
  * stock values only to users with products.view_cost. Everything here strips costs otherwise.
@@ -51,8 +51,13 @@ const num = (value: string) => dec(value).toString();
 
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-/** Same matching as the product search: every word must match name, SKU, brand or any part number. */
-function searchSql(q: string | undefined): Prisma.Sql[] {
+/**
+ * Same matching as the product search: every word must match name, SKU, brand or any part number.
+ * With `vehicles`, a word may also match a vehicle the part fits (make, model, chassis code,
+ * engine code, or a year such as 2012), so "axio 2012 brake pad" finds the right pads at the till.
+ * Expects the product as `p` and its brand as `b` (LEFT JOIN brand b).
+ */
+export function productSearchSql(q: string | undefined, opts: { vehicles?: boolean } = {}): Prisma.Sql[] {
   return searchTokens(q).map((token) => {
     const like = `%${escapeLike(token)}%`;
     const parts = [Prisma.sql`p.name ILIKE ${like}`, Prisma.sql`p.sku LIKE ${like.toUpperCase()}`, Prisma.sql`b.name ILIKE ${like}`];
@@ -64,9 +69,25 @@ function searchSql(q: string | undefined): Prisma.Sql[] {
         Prisma.sql`EXISTS (SELECT 1 FROM product_part_number pn WHERE pn.product_id = p.id AND pn.normalized LIKE ${partLike})`,
       );
     }
+    if (opts.vehicles) {
+      const vehicle = [Prisma.sql`mk.name ILIKE ${like}`, Prisma.sql`vm.name ILIKE ${like}`, Prisma.sql`v.chassis_code ILIKE ${like}`, Prisma.sql`e.code ILIKE ${like}`];
+      if (/^(19|20)\d{2}$/.test(token)) {
+        const year = Number(token);
+        vehicle.push(Prisma.sql`(v.year_from <= ${year} AND coalesce(v.year_to, 9999) >= ${year})`);
+      }
+      parts.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM vehicle_compatibility vc
+          JOIN vehicle v ON v.id = vc.vehicle_id
+          JOIN vehicle_model vm ON vm.id = v.model_id
+          JOIN vehicle_make mk ON mk.id = vm.make_id
+          LEFT JOIN vehicle_engine e ON e.id = v.engine_id
+         WHERE vc.product_id = p.id AND (${Prisma.join(vehicle, " OR ")}))`);
+    }
     return Prisma.sql`(${Prisma.join(parts, " OR ")})`;
   });
 }
+
+const searchSql = (q: string | undefined) => productSearchSql(q);
 
 async function categoryIds(categoryId: string): Promise<string[]> {
   const children = await prisma.category.findMany({ where: { parentId: categoryId }, select: { id: true } });
@@ -287,6 +308,8 @@ const movementSelect = {
   stockAdjustmentItem: { select: { adjustment: { select: { id: true, adjustmentNumber: true, type: true } } } },
   purchaseItem: { select: { purchase: { select: { id: true, purchaseNumber: true } } } },
   purchaseReturnItem: { select: { purchaseReturn: { select: { id: true, returnNumber: true } } } },
+  saleItem: { select: { sale: { select: { id: true, invoiceNumber: true } } } },
+  salesReturnItem: { select: { salesReturn: { select: { id: true, returnNumber: true } } } },
 } satisfies Prisma.StockTransactionSelect;
 
 /** The stock ledger, newest first. With productId it is the product's stock card. */
@@ -316,7 +339,7 @@ export async function listMovements(user: PermissionSubject, query: MovementList
     prisma.stockTransaction.count({ where }),
   ]);
   return {
-    rows: rows.map(({ stockAdjustmentItem, purchaseItem, purchaseReturnItem, ...r }) => ({
+    rows: rows.map(({ stockAdjustmentItem, purchaseItem, purchaseReturnItem, saleItem, salesReturnItem, ...r }) => ({
       ...r,
       unitCost: showCost ? r.unitCost : null,
       totalCost: showCost ? r.totalCost : null,
@@ -329,7 +352,11 @@ export async function listMovements(user: PermissionSubject, query: MovementList
           ? { href: `/purchases/${purchaseItem.purchase.id}`, number: purchaseItem.purchase.purchaseNumber }
           : purchaseReturnItem
             ? { href: `/purchases/returns/${purchaseReturnItem.purchaseReturn.id}`, number: purchaseReturnItem.purchaseReturn.returnNumber }
-            : null,
+            : saleItem
+              ? { href: `/sales/${saleItem.sale.id}`, number: saleItem.sale.invoiceNumber }
+              : salesReturnItem
+                ? { href: `/sales/returns/${salesReturnItem.salesReturn.id}`, number: salesReturnItem.salesReturn.returnNumber }
+                : null,
     })),
     total,
     page: query.page,
