@@ -4,7 +4,9 @@ import { AppError, ConflictError } from "@/lib/errors";
 import { productInputSchema } from "@/lib/validations/catalog";
 import { vehicleInputSchema } from "@/lib/validations/vehicles";
 import { createProduct } from "@/services/product.service";
-import { createEngine, createMake, createModel, createVehicle, deleteVehicle } from "@/services/vehicle.service";
+import { createEngine, createMake, createModel, createVehicle, deleteEngine, deleteMake, deleteModel, deleteVehicle, updateMake } from "@/services/vehicle.service";
+import { STARTER_VEHICLE_MAKES, seedReferenceData } from "../../prisma/seed-data";
+import { normalizeName } from "@/lib/catalog/normalize";
 import { addFitment, findPartsForVehicle } from "@/services/fitment.service";
 import { newContext, uniq } from "./helpers";
 
@@ -84,5 +86,49 @@ describe("vehicle data rules", () => {
     await expect(addFitment(owner, p.id, { vehicleId: v.id, position: "FRONT", notes: null })).rejects.toBeInstanceOf(ConflictError);
     await addFitment(owner, p.id, { vehicleId: v.id, position: "REAR", notes: null });
     await expect(deleteVehicle(owner, v.id)).rejects.toMatchObject({ code: "IN_USE" });
+  });
+});
+
+describe("managing makes, models and engines", () => {
+  it("deletes an unused make with its unused models, and records it in the audit log", async () => {
+    const owner = await newContext("owner");
+    const make = await createMake(owner, { name: `Unused ${uniq()}`, isActive: true });
+    const model = await createModel(owner, { makeId: make.id, name: "Old model", isActive: true });
+    await deleteMake(owner, make.id);
+    expect(await prisma.vehicleMake.findUnique({ where: { id: make.id } })).toBeNull();
+    expect(await prisma.vehicleModel.findUnique({ where: { id: model.id } })).toBeNull();
+    const audit = await prisma.auditLog.findFirst({ where: { action: "vehicle_make.deleted", entityId: make.id } });
+    expect(audit?.changes).toMatchObject({ name: make.name, models: ["Old model"] });
+  });
+
+  it("keeps a make, model or engine that a vehicle uses (deactivate instead)", async () => {
+    const { owner, make, axio, engine, vehicle } = await setup();
+    await vehicle({ yearFrom: 2012, yearTo: 2017, engineId: engine.id });
+    await expect(deleteMake(owner, make.id)).rejects.toMatchObject({ code: "IN_USE" });
+    await expect(deleteModel(owner, axio.id)).rejects.toMatchObject({ code: "IN_USE" });
+    await expect(deleteEngine(owner, engine.id)).rejects.toMatchObject({ code: "IN_USE" });
+    expect(await prisma.vehicleModel.findUnique({ where: { id: axio.id } })).not.toBeNull();
+    // Deactivating still works.
+    expect((await updateMake(owner, make.id, { name: make.name, isActive: false })).isActive).toBe(false);
+  });
+
+  it("deletes an unused model and engine; only managers may delete", async () => {
+    const { owner, make, engine } = await setup();
+    const spare = await createModel(owner, { makeId: make.id, name: `Spare ${uniq()}`, isActive: true });
+    const cashier = await newContext("cashier");
+    await expect(deleteModel(cashier, spare.id)).rejects.toMatchObject({ status: 403 });
+    await deleteModel(owner, spare.id);
+    await deleteEngine(owner, engine.id);
+    expect(await prisma.vehicleModel.findUnique({ where: { id: spare.id } })).toBeNull();
+    expect(await prisma.vehicleEngine.findUnique({ where: { id: engine.id } })).toBeNull();
+    await expect(deleteModel(owner, spare.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("running the seed again doesn't bring back starter makes the shop deleted or renamed", async () => {
+    const owner = await newContext("owner");
+    const starter = await prisma.vehicleMake.findUniqueOrThrow({ where: { normalizedName: normalizeName(STARTER_VEHICLE_MAKES.at(-1)!) } });
+    await deleteMake(owner, starter.id); // no test gives this starter make any vehicles
+    await seedReferenceData(prisma as unknown as Parameters<typeof seedReferenceData>[0]);
+    expect(await prisma.vehicleMake.findUnique({ where: { normalizedName: starter.normalizedName } })).toBeNull();
   });
 });

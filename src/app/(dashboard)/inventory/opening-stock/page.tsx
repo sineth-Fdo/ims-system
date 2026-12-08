@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { OpeningStockForm } from "@/components/inventory/opening-stock-form";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -30,6 +31,7 @@ export default async function OpeningStockPage({ searchParams }: PageProps<"/inv
     listBrandOptions(user, query.brandId),
     getStockLocations(),
   ]);
+  keepPageInRange("/inventory/opening-stock", params, result);
   const filtered = !!(query.q || query.categoryId || query.brandId);
 
   return (

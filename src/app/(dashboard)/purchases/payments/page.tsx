@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateOnly } from "@/lib/dates";
@@ -24,6 +25,7 @@ export default async function SupplierPaymentsPage({ searchParams }: PageProps<"
   const parsed = supplierPaymentListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : supplierPaymentListQuery.parse({});
   const result = await listSupplierPayments(user, query);
+  keepPageInRange("/purchases/payments", params, result);
   const canPay = can(user, "supplier_payments.manage");
   const filtered = !!(query.q || query.status || query.supplierId);
 

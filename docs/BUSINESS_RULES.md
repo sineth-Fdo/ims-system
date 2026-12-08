@@ -93,7 +93,21 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | RPT-04 | Gross profit = Revenue − COGS. Stock losses (write-offs, missing) are reported separately. |
 | RPT-05 | Day, week and month boundaries use the shop timezone (default Asia/Colombo). |
 | RPT-06 | Every dashboard and report figure comes from database queries. There are no hardcoded or mock values. |
-| RPT-07 | Financial reports (profit, cost, valuation) require `reports.financial`, which the owner and manager have by default. Cashiers cannot see costs. |
+| RPT-07 | A report needs `reports.operational` (or `reports.financial`) **and** the view permission of the module its figures come from (`sales.view`, `purchases.view`, `inventory.view`; sales by customer also `customers.view`). Financial reports and stock valuation need `reports.financial`, which the owner and manager have by default. Without it, cost, COGS, profit and value columns are removed on the server (never just hidden). Cashiers cannot see costs. |
+| RPT-08 | A report period is two shop-local dates, both inclusive. A sale counts on the day it was completed; a return on the day it was taken back (not the sale's day). Voided sales are left out of every figure and only counted separately. |
+| RPT-09 | Net sales = completed sale totals − return values, tax included; revenue is net sales without tax (RPT-02). Sales by staff member count a return against the cashier who made the original sale. |
+| RPT-10 | Takings by payment method = payments on completed sales (change already given back) + customer payments received on account − refunds, by the method used. Purchases on credit and sales on account are not money taken. |
+| RPT-11 | Stock valuation is quantity × weighted average cost per location. A past date is rebuilt from the append-only stock ledger (the last movement before the end of that day). Retail value is only shown for today (past selling prices are not kept). |
+| RPT-12 | Slow-moving stock: products with sellable stock and no completed sale in the last N days (30, 60, 90, 180 or 365). Products whose stock first arrived within those days are left out (they haven't had the chance to sell). |
+| RPT-13 | Exports and print pages show the same document as the screen (same figures, filters and sort). Exports are rate-limited and audited, and never contain formulas. |
+
+## Vehicles (VEH)
+
+| ID | Rule |
+|---|---|
+| VEH-01 | Makes, models and engines belong to the shop. The starter makes are created only on a fresh install (no makes yet); running the seed again never brings back a make the shop renamed, deactivated or deleted. |
+| VEH-02 | A make, model or engine can be deleted only while no vehicle uses it (deleting a make also deletes its models, which then have no vehicles either). Anything in use is deactivated instead: it disappears from the lists for new vehicles but keeps every existing fitment. Deletions are audited and need `products.manage`. |
+| VEH-03 | A make, model or engine missing from the lists can be added from inside the vehicle form, and is selected at once. |
 
 ## Users & audit (USR)
 

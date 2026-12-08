@@ -193,7 +193,7 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 ## 11. Printing & exports
 
 - Invoices, receipts and purchase documents are **print-optimized HTML pages** (`/print/...`) with A4 and 80 mm thermal CSS. This gives the most reliable results on shop receipt printers, and "Save as PDF" comes free.
-- Reports export to **Excel** server-side with exceljs, and to **PDF** through the same print pages. If emailed or server-generated PDFs are needed later, we add a server PDF renderer then.
+- Reports export to **Excel** server-side with exceljs (`src/lib/xlsx.ts`), and to **PDF** through the same print pages. If emailed or server-generated PDFs are needed later, we add a server PDF renderer then.
 
 ## 12. Observability & operations
 

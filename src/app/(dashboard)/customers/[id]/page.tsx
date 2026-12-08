@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Form from "next/form";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BanknoteIcon, PrinterIcon } from "lucide-react";
@@ -14,6 +15,7 @@ import { CustomerOpeningBalanceButton } from "@/components/sales/customer-openin
 import { CustomerStatementTable } from "@/components/sales/customer-statement-table";
 import { SaleStatusBadge } from "@/components/sales/status-badges";
 import { PageHeader } from "@/components/shared/page-header";
+import { PendingSubmitButton } from "@/components/shared/pending-submit-button";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DetailList } from "@/components/shared/detail-list";
 import { ActiveBadge } from "@/components/shared/status-badge";
@@ -214,7 +216,7 @@ export default async function CustomerPage({ params, searchParams }: PageProps<"
             </CardContent>
           </Card>
 
-          <form method="get" className="flex flex-wrap items-end gap-2" aria-label="Statement period">
+          <Form action={`/customers/${customer.id}`} scroll={false} className="flex flex-wrap items-end gap-2" aria-label="Statement period">
             <input type="hidden" name="tab" value="account" />
             <label className="grid gap-1 text-sm">
               From
@@ -224,10 +226,8 @@ export default async function CustomerPage({ params, searchParams }: PageProps<"
               To
               <Input type="date" name="to" defaultValue={statement.to} max={today} className="w-auto" />
             </label>
-            <Button type="submit" variant="outline">
-              Show
-            </Button>
-          </form>
+            <PendingSubmitButton variant="outline">Show</PendingSubmitButton>
+          </Form>
           {statement.entries.length === 0 && dec(statement.openingBalance).isZero() ? (
             <EmptyState title="Nothing in this period" description="Sales to this customer, payments and returns appear here with the running balance." />
           ) : (

@@ -43,10 +43,13 @@ export const optionalPhone = z
   .transform((v) => (v ? v : null))
   .pipe(phone.nullable());
 
-/** List endpoints: ?page=1&pageSize=20&q=... */
+/**
+ * List endpoints: ?page=1&pageSize=20&q=... A bad page or page size (hand-edited or old link)
+ * falls back to its default instead of failing the whole query, so the list's other filters stay.
+ */
 export const paginationQuery = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(5).max(100).default(20),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(5).max(100).default(20).catch(20),
   q: z.string().trim().max(100).optional(),
 });
 

@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/dates";
@@ -23,6 +24,7 @@ export default async function PurchaseReturnsPage({ searchParams }: PageProps<"/
   const parsed = purchaseReturnListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : purchaseReturnListQuery.parse({});
   const [result, localization] = await Promise.all([listPurchaseReturns(user, query), getSetting("localization")]);
+  keepPageInRange("/purchases/returns", params, result);
   const filtered = !!(query.q || query.supplierId);
 
   return (

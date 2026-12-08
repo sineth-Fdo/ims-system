@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateOnly } from "@/lib/dates";
@@ -26,6 +27,7 @@ export default async function ReceivablesPage({ searchParams }: PageProps<"/sale
   const parsed = receivablesQuery.safeParse(params);
   const query = parsed.success ? parsed.data : receivablesQuery.parse({});
   const [result, summary, localization] = await Promise.all([listReceivables(user, query), getReceivablesSummary(user), getSetting("localization")]);
+  keepPageInRange("/sales/receivables", params, result);
   const money = (v: string) => formatMoney(v, localization.currency);
   const canReceive = can(user, "customer_payments.manage");
   const amount = (v: string) => (Number(v) > 0 ? formatAmount(v) : "—");

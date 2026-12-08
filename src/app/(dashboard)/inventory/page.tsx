@@ -10,6 +10,7 @@ import { StockStatusBadge } from "@/components/shared/status-badge";
 import { Thumbnail } from "@/components/shared/thumbnail";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { StockCheckButton } from "@/components/inventory/stock-check-button";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -37,6 +38,7 @@ export default async function StockLevelsPage({ searchParams }: PageProps<"/inve
     listBrandOptions(user, query.brandId),
     getSetting("localization"),
   ]);
+  keepPageInRange("/inventory", params, result);
   const canAdjust = can(user, "inventory.adjust");
   const showCost = can(user, "products.view_cost");
   const filtered = !!(query.q || query.categoryId || query.brandId || query.stock);

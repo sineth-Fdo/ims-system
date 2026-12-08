@@ -21,6 +21,8 @@ export const RATE_LIMITS = {
   purchaseDocuments: { limit: 120, windowSeconds: 300 },
   /** Sales, voids and customer returns, per user. A busy till makes a sale every minute or so. */
   salesDocuments: { limit: 300, windowSeconds: 300 },
+  /** Excel exports, per user: a report export reads a lot; 30 in 5 minutes is plenty by hand. */
+  reportExport: { limit: 30, windowSeconds: 300 },
 } satisfies Record<string, RateLimitRule>;
 
 export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {

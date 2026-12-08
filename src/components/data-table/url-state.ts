@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useTransition } from "react";
+import { startNavigationProgress } from "@/components/layout/navigation-progress";
 
 /**
  * List state (search, filters, page) lives in the URL, not in component state, so:
@@ -22,6 +23,7 @@ export function useUrlParams() {
       }
       if (opts.resetPage) next.delete("page");
       const qs = next.toString();
+      if (qs !== searchParams.toString()) startNavigationProgress();
       startTransition(() => router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false }));
     },
     [router, pathname, searchParams],

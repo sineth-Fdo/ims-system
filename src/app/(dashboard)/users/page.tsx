@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { AddUserButton, UserRowActions } from "@/components/users/user-actions";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -25,6 +26,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/users">) {
   const parsed = userListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : userListQuery.parse({});
   const [result, roles, localization] = await Promise.all([listUsers(user, query), listRoles(user), getSetting("localization")]);
+  keepPageInRange("/users", params, result);
   const roleOptions = roles.map((r) => ({ id: r.id, key: r.key, name: r.name }));
   const canManage = can(user, "users.manage");
 

@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/dates";
@@ -26,6 +27,7 @@ export default async function AdjustmentsPage({ searchParams }: PageProps<"/inve
   const parsed = adjustmentListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : adjustmentListQuery.parse({});
   const [result, localization] = await Promise.all([listAdjustments(user, query), getSetting("localization")]);
+  keepPageInRange("/inventory/adjustments", params, result);
   const canAdjust = can(user, "inventory.adjust");
   const filtered = !!(query.q || query.type);
 

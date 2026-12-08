@@ -24,6 +24,7 @@ import {
   RotateCcwIcon,
   BanknoteIcon,
   CalendarClockIcon,
+  ChartColumnIcon,
   type LucideIcon,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions/keys";
@@ -33,7 +34,14 @@ import type { PermissionKey } from "@/lib/permissions/keys";
  * never links to unfinished pages. Items are hidden when the user lacks the permission;
  * the pages and APIs enforce the same permission on the server.
  */
-export type NavItem = { title: string; href: string; icon: LucideIcon; permission?: PermissionKey };
+export type NavItem = {
+  title: string;
+  href: string;
+  icon: LucideIcon;
+  permission?: PermissionKey;
+  /** Shown when the user has at least one of these. */
+  anyPermission?: PermissionKey[];
+};
 export type NavGroup = { label: string; items: NavItem[] };
 
 export const NAV_GROUPS: NavGroup[] = [
@@ -50,6 +58,10 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "Customer payments", href: "/sales/payments", icon: BanknoteIcon, permission: "customers.view" },
       { title: "Owed by customers", href: "/sales/receivables", icon: CalendarClockIcon, permission: "customers.view" },
     ],
+  },
+  {
+    label: "Reports",
+    items: [{ title: "Reports", href: "/reports", icon: ChartColumnIcon, anyPermission: ["reports.operational", "reports.financial"] }],
   },
   {
     label: "Catalog",
@@ -127,10 +139,18 @@ export const SEGMENT_LABELS: Record<string, string> = {
   sales: "Sales",
   receivables: "Owed by customers",
   statement: "Statement",
+  reports: "Reports",
+  stock: "Stock",
+  financial: "Financial",
+  print: "Print",
 };
 
 /** Labels for whole paths, where a segment means different things in different places. */
 export const PATH_LABELS: Record<string, string> = {
   "/sales/payments": "Customer payments",
   "/purchases/payments": "Supplier payments",
+  "/reports/sales": "Sales reports",
+  "/reports/purchases": "Purchase reports",
+  "/reports/stock": "Stock reports",
+  "/reports/financial": "Financial reports",
 };

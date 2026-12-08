@@ -7,6 +7,7 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { ActiveBadge } from "@/components/shared/status-badge";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { AddVehicleButton, VehicleRowActions } from "@/components/vehicles/vehicle-dialogs";
 import { EnginesPanel, MakesModelsPanel } from "@/components/vehicles/makes-models-panel";
 import { requirePageUser } from "@/lib/auth/session";
@@ -34,6 +35,7 @@ export default async function VehiclesPage({ searchParams }: PageProps<"/vehicle
     listModels(user, { includeInactive: true }),
     listEngines(user),
   ]);
+  keepPageInRange("/vehicles", params, vehicles);
   const canManage = can(user, "products.manage");
   const lookups = {
     makes,
@@ -49,7 +51,8 @@ export default async function VehiclesPage({ searchParams }: PageProps<"/vehicle
         description="The vehicles your parts fit: make, model, years, chassis code and engine."
         actions={canManage ? <AddVehicleButton {...lookups} /> : undefined}
       />
-      <Tabs defaultValue={tab}>
+      {/* Keyed so a link to another tab (e.g. "Manage makes" in the vehicle form) switches to it. */}
+      <Tabs key={tab} defaultValue={tab}>
         <TabsList>
           <TabsTrigger value="vehicles">Vehicles ({vehicles.total})</TabsTrigger>
           <TabsTrigger value="makes">Makes & models</TabsTrigger>
