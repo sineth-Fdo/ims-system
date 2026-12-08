@@ -88,8 +88,10 @@ export const SETTINGS = {
       defaultCreditDays: z.number().int().min(0).max(365),
       /** Customer returns are accepted for this many days after the sale (0 = no limit). Managers may go beyond it. */
       returnWindowDays: z.number().int().min(0).max(3650).default(0),
+      /** Credit hold: no new credit for a customer with overdue invoices, unless a manager overrides (CRD-08). */
+      blockCreditWhenOverdue: z.boolean().default(true),
     }),
-    defaults: { maxDiscountPercent: 10, defaultCreditDays: 30, returnWindowDays: 0 },
+    defaults: { maxDiscountPercent: 10, defaultCreditDays: 30, returnWindowDays: 0, blockCreditWhenOverdue: true },
   },
   tax: {
     label: "Sales tax",

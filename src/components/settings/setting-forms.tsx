@@ -160,7 +160,7 @@ export function SalesRulesForm({ value, readOnly }: FormProps<"sales">) {
   return (
     <SettingCard
       title="Sales & credit"
-      description="Limits applied at the point of sale."
+      description="Limits applied at the point of sale and to selling on account."
       readOnly={readOnly}
       submitting={form.formState.isSubmitting}
       dirty={form.formState.isDirty}
@@ -192,6 +192,12 @@ export function SalesRulesForm({ value, readOnly }: FormProps<"sales">) {
           description="Customer returns are accepted this many days after the sale. 0 = no limit. Managers can still take later returns."
         />
       </div>
+      <SwitchField
+        control={form.control}
+        name="blockCreditWhenOverdue"
+        label="Hold credit for customers with overdue invoices"
+        description="On: a customer who is late paying can't buy on account until they pay, unless a manager allows it at the till."
+      />
     </SettingCard>
   );
 }

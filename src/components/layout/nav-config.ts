@@ -22,6 +22,8 @@ import {
   MonitorSmartphoneIcon,
   ReceiptIcon,
   RotateCcwIcon,
+  BanknoteIcon,
+  CalendarClockIcon,
   type LucideIcon,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions/keys";
@@ -45,6 +47,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "Point of sale", href: "/pos", icon: MonitorSmartphoneIcon, permission: "sales.create" },
       { title: "Sales", href: "/sales", icon: ReceiptIcon, permission: "sales.view" },
       { title: "Customer returns", href: "/sales/returns", icon: RotateCcwIcon, permission: "sales.view" },
+      { title: "Customer payments", href: "/sales/payments", icon: BanknoteIcon, permission: "customers.view" },
+      { title: "Owed by customers", href: "/sales/receivables", icon: CalendarClockIcon, permission: "customers.view" },
     ],
   },
   {
@@ -121,4 +125,12 @@ export const SEGMENT_LABELS: Record<string, string> = {
   payables: "Owed to suppliers",
   pos: "Point of sale",
   sales: "Sales",
+  receivables: "Owed by customers",
+  statement: "Statement",
+};
+
+/** Labels for whole paths, where a segment means different things in different places. */
+export const PATH_LABELS: Record<string, string> = {
+  "/sales/payments": "Customer payments",
+  "/purchases/payments": "Supplier payments",
 };

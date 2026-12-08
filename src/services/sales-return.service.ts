@@ -13,6 +13,7 @@ import { isWholeNumber } from "@/lib/validations/common";
 import { returnLineValue, saleDue, salePaymentStatus } from "@/lib/sales/totals";
 import type { SalesReturnInput, SalesReturnListQuery } from "@/lib/validations/sales";
 import { applyMovement } from "@/repositories/inventory.repository";
+import { lockCustomer, postCustomerEntry } from "@/repositories/customer-ledger.repository";
 import { recordAudit } from "./audit.service";
 import { nextDocumentNumber } from "./document-number.service";
 import { getStockLocations } from "./inventory.service";
@@ -29,9 +30,9 @@ import { activePaymentMethod } from "./supplier-payment.service";
  *     of its total, so a line returned in parts refunds exactly what it cost.
  *   * Stock: goods in good condition go back on the shelf, damaged goods into damaged stock; both
  *     at the cost they left at, so the cost of goods sold is reversed exactly (RET-03).
- *   * Settlement: the value first reduces what the customer still owes on the sale (credit sales,
- *     Phase 6); the rest is paid back, recorded with how. Phase 5 sales are always paid in full,
- *     so the whole value is refunded.
+ *   * Settlement: the value first reduces what the customer still owes on the sale (a credit sale);
+ *     the rest is paid back, recorded with how. A registered customer's account gets RETURN (− the
+ *     value) and REFUND (+ the money paid back), so it drops by exactly the credit (CRD-02).
  *   * Return window (setting `sales.returnWindowDays`, 0 = no limit): only users who may void sales
  *     (managers) can take a return after it, and that is recorded in the audit log.
  *
@@ -76,7 +77,10 @@ export async function createSalesReturn(ctx: ServiceContext, input: SalesReturnI
         const again = await findByIdempotencyKey(ctx, input.idempotencyKey, tx);
         if (again) return again;
 
-        // The sale row is locked first: returns and a void of the same sale take turns.
+        // Lock order: customer → sale. Returns, payments and a void of the same sale take turns.
+        const head = await tx.sale.findUnique({ where: { id: input.saleId }, select: { customerId: true } });
+        if (!head) throw new NotFoundError("Sale");
+        if (head.customerId) await lockCustomer(tx, head.customerId);
         const locked = await lockSale(tx, input.saleId);
         if (locked.status !== "COMPLETED") throw new BusinessRuleError("SALE_VOIDED", `${locked.invoiceNumber} was voided, so nothing on it can be returned.`);
 
@@ -227,6 +231,25 @@ export async function createSalesReturn(ctx: ServiceContext, input: SalesReturnI
             paymentStatus: salePaymentStatus(money),
           },
         });
+
+        if (sale.customerId) {
+          await postCustomerEntry(tx, {
+            customerId: sale.customerId,
+            type: "RETURN",
+            amount: total,
+            source: { salesReturnId: created.id },
+            description: `Return ${returnNumber} on ${sale.invoiceNumber}`,
+            createdById: ctx.user.id,
+          });
+          await postCustomerEntry(tx, {
+            customerId: sale.customerId,
+            type: "REFUND",
+            amount: refund,
+            source: { salesReturnId: created.id },
+            description: `Refund for ${returnNumber}`,
+            createdById: ctx.user.id,
+          });
+        }
 
         await recordAudit(tx, ctx, {
           action: "sale.returned",

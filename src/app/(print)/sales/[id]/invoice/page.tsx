@@ -7,7 +7,7 @@ import { AutoPrint } from "@/components/shared/auto-print";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { NotFoundError } from "@/lib/errors";
-import { formatDateTime } from "@/lib/dates";
+import { formatDateOnly, formatDateTime } from "@/lib/dates";
 import { dec, formatAmount } from "@/lib/money";
 import { formatQty } from "@/lib/inventory/labels";
 import { publicImageUrl } from "@/lib/storage/constants";
@@ -38,6 +38,7 @@ export default async function SaleInvoicePage({ params, searchParams }: PageProp
   const taxed = !sale.taxTotal.isZero();
   const voided = sale.status === "VOIDED";
   const anyDiscount = sale.items.some((i) => !i.discountAmount.plus(i.billDiscountShare).isZero());
+  const laterPayments = sale.paymentAllocations.filter((a) => a.payment.status === "POSTED");
 
   return (
     <article className="relative space-y-6 text-sm">
@@ -94,6 +95,12 @@ export default async function SaleInvoicePage({ params, searchParams }: PageProp
           <dd>{sale.payments.length ? [...new Set(sale.payments.map((p) => p.paymentMethod.name))].join(", ") : "—"}</dd>
           <dt className="text-neutral-500">Status</dt>
           <dd>{voided ? "Voided" : sale.paymentStatus === "PAID" ? "Paid" : "Payment due"}</dd>
+          {sale.dueDate && !voided && (
+            <>
+              <dt className="text-neutral-500">Due date</dt>
+              <dd className="font-medium">{formatDateOnly(sale.dueDate)}</dd>
+            </>
+          )}
         </dl>
       </section>
 
@@ -148,8 +155,18 @@ export default async function SaleInvoicePage({ params, searchParams }: PageProp
         {sale.payments.map((p) => (
           <Line key={p.id} label={`Paid · ${p.paymentMethod.name}`} value={formatAmount(p.amount)} />
         ))}
+        {laterPayments.map((a) => (
+          <Line key={a.id} label={`Paid · ${a.payment.receiptNumber} (${formatDateOnly(a.payment.receivedOn)})`} value={formatAmount(a.amount)} />
+        ))}
         {!sale.returnedAmount.isZero() && <Line label="Returned since" value={`-${formatAmount(sale.returnedAmount)}`} />}
+        {!sale.refundedAmount.isZero() && <Line label="Refunded" value={formatAmount(sale.refundedAmount)} />}
         {dec(sale.changeAmount).gt(0) && <Line label="Change given" value={formatAmount(sale.changeAmount)} />}
+        {!voided && dec(sale.amountDue).gt(0) && (
+          <div className="flex justify-between border-t pt-1 text-base font-semibold">
+            <span>Balance due</span>
+            <span className="tabular-nums">{formatAmount(sale.amountDue)}</span>
+          </div>
+        )}
       </section>
 
       {sale.notes && <p className="whitespace-pre-line">Notes: {sale.notes}</p>}

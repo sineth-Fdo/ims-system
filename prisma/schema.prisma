@@ -64,6 +64,12 @@ model UserProfile {
   salePaymentsReceived SalePayment[]
   salesReturnsCreated  SalesReturn[]
 
+  customerPaymentsCreated        CustomerPayment[]        @relation("CustomerPaymentCreatedBy")
+  customerPaymentsVoided         CustomerPayment[]        @relation("CustomerPaymentVoidedBy")
+  customerOpeningBalancesCreated CustomerOpeningBalance[] @relation("CustomerOpeningBalanceCreatedBy")
+  customerOpeningBalancesVoided  CustomerOpeningBalance[] @relation("CustomerOpeningBalanceVoidedBy")
+  customerLedgerEntries          CustomerLedgerEntry[]
+
   @@index([roleId])
   @@map("user_profile")
 }
@@ -189,6 +195,7 @@ model PaymentMethod {
   purchaseRefunds  PurchaseReturn[]
   salePayments     SalePayment[]
   salesRefunds     SalesReturn[]
+  customerPayments CustomerPayment[]
 
   @@map("payment_method")
 }
@@ -597,8 +604,9 @@ model Customer {
   phone       String?
   email       String?
   address     String?
-  /// NULL = no credit allowed. Enforced from Phase 6.
+  /// NULL = no credit allowed (CRD-03): every sale must be paid in full.
   creditLimit Decimal? @map("credit_limit") @db.Decimal(14, 2)
+  /// Days to pay a credit sale; NULL = the shop default (setting sales.defaultCreditDays).
   creditDays  Int?     @map("credit_days")
   notes       String?
   isActive    Boolean  @default(true) @map("is_active")
@@ -608,8 +616,11 @@ model Customer {
 
   createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
 
-  sales        Sale[]
-  salesReturns SalesReturn[]
+  sales           Sale[]
+  salesReturns    SalesReturn[]
+  openingBalances CustomerOpeningBalance[]
+  payments        CustomerPayment[]
+  ledgerEntries   CustomerLedgerEntry[]
 
   @@index([phone])
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "customer_name_trgm_idx")
@@ -1129,6 +1140,8 @@ model Sale {
   refundedAmount   Decimal       @default(0) @map("refunded_amount") @db.Decimal(14, 2)
   /// Derived from the amounts (same rule as purchases, PUR-07); stored for filtering.
   paymentStatus    PaymentStatus @map("payment_status")
+  /// Credit sales only (something left to pay at the till): sale date + the customer's credit days (CRD-05).
+  dueDate          DateTime?     @map("due_date") @db.Date
   /// Currency code at the time of sale.
   currency         String
   notes            String?
@@ -1141,16 +1154,19 @@ model Sale {
   voidedById       String?       @map("voided_by_id") @db.Uuid
   voidReason       String?       @map("void_reason")
 
-  branch   Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
-  customer Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  soldBy   UserProfile       @relation("SaleSoldBy", fields: [soldById], references: [id], onDelete: Restrict)
-  voidedBy UserProfile?      @relation("SaleVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
-  items    SaleItem[]
-  payments SalePayment[]
-  returns  SalesReturn[]
+  branch             Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  location           InventoryLocation           @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  customer           Customer?                   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  soldBy             UserProfile                 @relation("SaleSoldBy", fields: [soldById], references: [id], onDelete: Restrict)
+  voidedBy           UserProfile?                @relation("SaleVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  items              SaleItem[]
+  payments           SalePayment[]
+  returns            SalesReturn[]
+  paymentAllocations CustomerPaymentAllocation[]
+  ledgerEntries      CustomerLedgerEntry[]
 
   @@index([soldAt])
+  @@index([customerId, paymentStatus])
   @@index([customerId, soldAt])
   @@index([soldById, soldAt])
   @@index([status, soldAt])
@@ -1233,7 +1249,7 @@ model SalesReturn {
   taxAmount       Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
   /// Cost of the goods coming back (reverses the cost of goods sold).
   costAmount      Decimal  @map("cost_amount") @db.Decimal(14, 2)
-  /// Taken off what the customer still owes (credit sales, Phase 6). 0 until then.
+  /// Taken off what the customer still owed on the sale (credit sales, RET-04).
   creditAmount    Decimal  @default(0) @map("credit_amount") @db.Decimal(14, 2)
   /// Paid back to the customer.
   refundAmount    Decimal  @map("refund_amount") @db.Decimal(14, 2)
@@ -1243,11 +1259,12 @@ model SalesReturn {
   createdById     String   @map("created_by_id") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  sale         Sale              @relation(fields: [saleId], references: [id], onDelete: Restrict)
-  customer     Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  refundMethod PaymentMethod?    @relation(fields: [refundMethodId], references: [id], onDelete: Restrict)
-  createdBy    UserProfile       @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  items        SalesReturnItem[]
+  sale          Sale                  @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  customer      Customer?             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  refundMethod  PaymentMethod?        @relation(fields: [refundMethodId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items         SalesReturnItem[]
+  ledgerEntries CustomerLedgerEntry[]
 
   @@index([saleId])
   @@index([customerId, createdAt])
@@ -1281,4 +1298,145 @@ model SalesReturnItem {
   @@index([saleItemId])
   @@index([productId])
   @@map("sales_return_item")
+}
+
+// ───────────────────────────── Customer credit ─────────────────────────────
+// docs/DATABASE_DESIGN.md §3.9, BUSINESS_RULES CRD-01..10. Mirrors the supplier account (§3.7):
+// what a customer owes is the sum of an append-only ledger, kept equal to the open amounts of the
+// documents (credit sales and the opening balance) by writing both in one transaction.
+
+/// What a customer already owed the shop when it started using the system. One active entry per
+/// customer; it can be voided (and re-entered) only while nothing has been paid against it.
+model CustomerOpeningBalance {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId  String    @map("customer_id") @db.Uuid
+  amount      Decimal   @db.Decimal(14, 2)
+  asOfDate    DateTime  @map("as_of_date") @db.Date
+  /// When it is to be paid: as of date + the customer's credit days. Used for overdue and ageing.
+  dueDate     DateTime  @map("due_date") @db.Date
+  paidAmount  Decimal   @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  notes       String?
+  createdById String    @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt    DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidedById  String?   @map("voided_by_id") @db.Uuid
+  voidReason  String?   @map("void_reason")
+
+  customer      Customer                    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile                 @relation("CustomerOpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy      UserProfile?                @relation("CustomerOpeningBalanceVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations   CustomerPaymentAllocation[]
+  ledgerEntries CustomerLedgerEntry[]
+
+  @@index([customerId])
+  @@map("customer_opening_balance")
+}
+
+enum CustomerPaymentStatus {
+  POSTED
+  VOIDED
+}
+
+/// Money a customer paid against their account (RCP-…). Never deleted: a mistake (or a bounced
+/// cheque) is voided, which reverses it (CRD-07).
+model CustomerPayment {
+  id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  receiptNumber   String                @unique @map("receipt_number")
+  customerId      String                @map("customer_id") @db.Uuid
+  amount          Decimal               @db.Decimal(14, 2)
+  paymentMethodId String                @map("payment_method_id") @db.Uuid
+  /// The day the money was received (may be earlier than when it was entered).
+  receivedOn      DateTime              @map("received_on") @db.Date
+  /// Cheque, card slip or bank transfer number.
+  reference       String?
+  notes           String?
+  status          CustomerPaymentStatus @default(POSTED)
+  idempotencyKey  String                @unique @map("idempotency_key") @db.Uuid
+  createdById     String                @map("created_by_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt        DateTime?             @map("voided_at") @db.Timestamptz(6)
+  voidedById      String?               @map("voided_by_id") @db.Uuid
+  voidReason      String?               @map("void_reason")
+
+  customer      Customer                    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  paymentMethod PaymentMethod               @relation(fields: [paymentMethodId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile                 @relation("CustomerPaymentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy      UserProfile?                @relation("CustomerPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations   CustomerPaymentAllocation[]
+  ledgerEntries CustomerLedgerEntry[]
+
+  @@index([customerId, createdAt])
+  @@index([createdAt])
+  @@map("customer_payment")
+}
+
+/// Which credit sales (or the opening balance) a payment paid. Exactly one target (CHECK). Append-only.
+model CustomerPaymentAllocation {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId        String  @map("payment_id") @db.Uuid
+  saleId           String? @map("sale_id") @db.Uuid
+  openingBalanceId String? @map("opening_balance_id") @db.Uuid
+  amount           Decimal @db.Decimal(14, 2)
+
+  payment        CustomerPayment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  sale           Sale?                   @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  openingBalance CustomerOpeningBalance? @relation(fields: [openingBalanceId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([saleId])
+  @@index([openingBalanceId])
+  @@map("customer_payment_allocation")
+}
+
+enum CustomerLedgerType {
+  OPENING_BALANCE
+  OPENING_BALANCE_VOID
+  /// A sale to a registered customer: + its grand total.
+  SALE
+  /// What was paid at the till on that sale.
+  SALE_PAYMENT
+  /// The sale was voided: − its grand total …
+  SALE_VOID
+  /// … and the money taken at the till was given back.
+  SALE_VOID_REFUND
+  /// A customer payment (RCP-…) against the account.
+  PAYMENT
+  PAYMENT_VOID
+  /// Goods returned: − their value.
+  RETURN
+  /// Money paid back for a return.
+  REFUND
+}
+
+/// The customer account (CRD-01): one row per change in what the customer owes. Append-only (trigger).
+/// amount is signed: + the customer owes more, − they owe less. Balance = Σ amount.
+model CustomerLedgerEntry {
+  id                BigInt             @id @default(autoincrement())
+  customerId        String             @map("customer_id") @db.Uuid
+  type              CustomerLedgerType
+  amount            Decimal            @db.Decimal(14, 2)
+  /// Exactly one source document (CHECK).
+  saleId            String?            @map("sale_id") @db.Uuid
+  customerPaymentId String?            @map("customer_payment_id") @db.Uuid
+  salesReturnId     String?            @map("sales_return_id") @db.Uuid
+  openingBalanceId  String?            @map("opening_balance_id") @db.Uuid
+  description       String
+  createdById       String             @map("created_by_id") @db.Uuid
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer       Customer                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  sale           Sale?                   @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  payment        CustomerPayment?        @relation(fields: [customerPaymentId], references: [id], onDelete: Restrict)
+  salesReturn    SalesReturn?            @relation(fields: [salesReturnId], references: [id], onDelete: Restrict)
+  openingBalance CustomerOpeningBalance? @relation(fields: [openingBalanceId], references: [id], onDelete: Restrict)
+  createdBy      UserProfile             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([customerId, id])
+  @@index([customerId, createdAt])
+  @@index([saleId])
+  @@index([customerPaymentId])
+  @@index([salesReturnId])
+  @@index([openingBalanceId])
+  @@index([createdAt])
+  @@map("customer_ledger_entry")
 }

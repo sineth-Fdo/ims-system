@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma, type TxClient } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
+import { dec } from "@/lib/money";
 import type { ServiceContext } from "@/lib/context";
 import { AppError, NotFoundError } from "@/lib/errors";
 import { requirePermission, type PermissionSubject } from "@/lib/permissions";
@@ -36,7 +37,13 @@ export async function listCustomers(user: PermissionSubject, query: PartyListQue
     }),
     prisma.customer.count({ where }),
   ]);
-  return { rows, total, page: query.page, pageSize: query.pageSize };
+  // What each customer owes (Σ of their account, CRD-01), for the list and the till's customer search.
+  const balances = new Map(
+    (
+      await prisma.customerLedgerEntry.groupBy({ by: ["customerId"], where: { customerId: { in: rows.map((r) => r.id) } }, _sum: { amount: true } })
+    ).map((b) => [b.customerId, dec(b._sum.amount ?? 0).toFixed(2)]),
+  );
+  return { rows: rows.map((r) => ({ ...r, balance: balances.get(r.id) ?? "0.00" })), total, page: query.page, pageSize: query.pageSize };
 }
 
 export async function getCustomer(user: PermissionSubject, id: string) {

@@ -234,6 +234,12 @@ export function SalesReturnForm({
             <FieldLabel htmlFor="notes">Notes (optional)</FieldLabel>
             <Textarea id="notes" rows={2} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
           </Field>
+          {total.gt(0) && total.minus(refund).gt(0) && (
+            <p className="text-sm md:col-span-2">
+              Taken off what the customer owes: <span className="font-semibold tabular-nums">{currency} {formatAmount(total.minus(refund))}</span>
+              {refund.isZero() && <span className="text-muted-foreground"> · nothing to refund</span>}
+            </p>
+          )}
           {refund.gt(0) && (
             <div className="space-y-4 rounded-lg border p-4 md:col-span-2">
               <p className="text-sm">

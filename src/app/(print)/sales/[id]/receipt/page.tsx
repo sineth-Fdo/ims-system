@@ -5,7 +5,7 @@ import { ReceiptLine, ReceiptPaper, ReceiptRule, ReceiptShop } from "@/component
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { NotFoundError } from "@/lib/errors";
-import { formatDateTime } from "@/lib/dates";
+import { formatDateOnly, formatDateTime } from "@/lib/dates";
 import { dec, formatAmount } from "@/lib/money";
 import { formatQty } from "@/lib/inventory/labels";
 import { uuid } from "@/lib/validations/common";
@@ -32,6 +32,7 @@ export default async function SaleReceiptPage({ params, searchParams }: PageProp
   const taxed = !sale.taxTotal.isZero();
   const voided = sale.status === "VOIDED";
   const customer = sale.customer ? `${sale.customer.name} (${sale.customer.code})` : sale.walkInName;
+  const onAccount = sale.grandTotal.minus(dec(sale.paidAtTill));
 
   return (
     <ReceiptPaper autoprint={autoprint && !voided}>
@@ -74,6 +75,12 @@ export default async function SaleReceiptPage({ params, searchParams }: PageProp
         </div>
       ))}
       {dec(sale.changeAmount).gt(0) && <ReceiptLine label="Change" value={formatAmount(sale.changeAmount)} strong />}
+      {onAccount.gt(0) && (
+        <>
+          <ReceiptLine label="ON ACCOUNT" value={formatAmount(onAccount)} strong />
+          {sale.dueDate && <ReceiptLine label="Due by" value={formatDateOnly(sale.dueDate)} />}
+        </>
+      )}
       {!sale.returnedAmount.isZero() && (
         <>
           <ReceiptRule />
@@ -90,6 +97,7 @@ export default async function SaleReceiptPage({ params, searchParams }: PageProp
       <p className="text-center">
         {sale.items.length} {sale.items.length === 1 ? "item" : "items"} · {formatQty(sale.items.reduce((s, i) => s.plus(dec(i.quantity)), dec(0)))} units
       </p>
+      {onAccount.gt(0) && !voided && <div className="mt-6 border-t border-black pt-1 text-center">Received the goods on credit · customer signature</div>}
       {shop.receiptFooter && <p className="mt-1 text-center whitespace-pre-line">{shop.receiptFooter}</p>}
       {settings.sales.returnWindowDays > 0 && <p className="mt-1 text-center">Returns accepted within {settings.sales.returnWindowDays} days with this receipt.</p>}
     </ReceiptPaper>

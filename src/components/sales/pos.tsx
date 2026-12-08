@@ -20,13 +20,21 @@ import { api, ApiError, errorMessage } from "@/lib/api/client";
 import { dec, formatAmount, type Decimal } from "@/lib/money";
 import { formatQty } from "@/lib/inventory/labels";
 import { computeSaleTotals, discountLimitViolations, percentOf, saleTotalsProblems, type SaleTotalsInput } from "@/lib/sales/totals";
+import { creditProblems } from "@/lib/sales/credit";
+import { formatDateOnly } from "@/lib/dates";
 import { saleCreateSchema } from "@/lib/validations/sales";
 import type { SaleLookupRow } from "@/services/sale.service";
+import type { CustomerAccount } from "@/services/customer-account.service";
 
 /**
  * The till. Keyboard first:
  *   F2  search products (type a name, SKU, part number or vehicle; a scanned code adds at once)
  *   F4  choose a customer          F8  cash received          F9 / Ctrl+Enter  complete the sale
+ *
+ * Selling on account: with a registered customer chosen, "Put the rest on account" lets the
+ * payments cover less than the bill (CRD-03). The customer's balance, available credit and overdue
+ * amount are shown, and the same credit check as the server runs as a preview; a manager can allow
+ * credit beyond the limit (or while invoices are overdue) with a reason.
  *   ↑/↓ in a quantity box changes it by one.
  *
  * The cart survives a reload or a trip to another page (it is kept in this browser, per user); its
@@ -41,7 +49,11 @@ type PaymentMethod = { id: string; name: string; kind: string };
 type Customer = CreatedCustomer;
 type CartLine = { product: SaleLookupRow; quantity: string; discount: string };
 type PaymentRow = { key: string; methodId: string; amount: string; tendered: string; reference: string; auto: boolean };
-type Done = { id: string; invoiceNumber: string; grandTotal: string; changeAmount: string; replayed: boolean };
+type Done = { id: string; invoiceNumber: string; grandTotal: string; changeAmount: string; onAccount: string; dueDate: string | null; replayed: boolean };
+type Account = Pick<
+  CustomerAccount,
+  "balance" | "creditLimit" | "available" | "creditDays" | "dueDateIfSoldToday" | "overdueAmount" | "overdueInvoices" | "onHold"
+>;
 
 type Stored = {
   lines: CartLine[];
@@ -110,6 +122,7 @@ type PosProps = {
   currency: string;
   maxDiscountPercent: number;
   canOverrideDiscount: boolean;
+  canOverrideCredit: boolean;
   canAddCustomer: boolean;
   pricesIncludeTax: boolean;
   taxEnabled: boolean;
@@ -144,6 +157,7 @@ function Till({
   currency,
   maxDiscountPercent,
   canOverrideDiscount,
+  canOverrideCredit,
   canAddCustomer,
   pricesIncludeTax,
   taxEnabled,
@@ -167,6 +181,22 @@ function Till({
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [onAccount, setOnAccount] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  // The chosen customer's account (balance, credit); kept with the customer it belongs to.
+  const [loadedAccount, setLoadedAccount] = useState<{ customerId: string; account: Account } | null>(null);
+  const [accountVersion, setAccountVersion] = useState(0);
+  const account = customer && loadedAccount?.customerId === customer.id ? loadedAccount.account : null;
+
+  useEffect(() => {
+    if (!customer) return;
+    const controller = new AbortController();
+    api<Account>(`/api/customers/${customer.id}/account`, { signal: controller.signal }).then(
+      (a) => setLoadedAccount({ customerId: customer.id, account: a }),
+      () => {}, // the panel just doesn't show the balance
+    );
+    return () => controller.abort();
+  }, [customer, accountVersion]);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const customerRef = useRef<HTMLInputElement>(null);
@@ -260,6 +290,8 @@ function Till({
     setBillDiscount("");
     setNotes("");
     setPayments([newPayment(cashMethod?.id ?? "", true)]);
+    setOnAccount(false);
+    setOverrideReason("");
     setErrors({});
     setIdempotencyKey(crypto.randomUUID());
     localStorage.removeItem(storageKey);
@@ -323,10 +355,24 @@ function Till({
     ]);
   }
 
+  /** Put what the payments don't cover on the customer's account, or take it all now again. */
+  function chooseOnAccount(on: boolean) {
+    setOnAccount(on);
+    setErrors({});
+    if (on) {
+      // Nothing is assumed paid: the cashier enters what the customer pays now (if anything).
+      setPayments((current) => current.map((p) => (p.auto ? { ...p, auto: false, amount: "" } : p)));
+    } else {
+      setOverrideReason("");
+      setPayments((current) => current.map((p, i) => (i === 0 ? { ...p, auto: true, amount: "" } : p)));
+    }
+  }
+
   function removePayment(key: string) {
     setPayments((current) => {
       const next = current.filter((p) => p.key !== key);
-      // Make the first row take whatever is left again.
+      // Make the first row take whatever is left again (not on account: there the rest is credit).
+      if (onAccount) return next.length ? next : [newPayment(cashMethod?.id ?? "", false)];
       return next.length ? next.map((p, i) => (i === 0 ? { ...p, auto: true, amount: "" } : p)) : [newPayment(cashMethod?.id ?? "", true)];
     });
   }
@@ -335,8 +381,21 @@ function Till({
 
   const lineIssues = preview.parsed.some((p) => p.qtyError || p.discountError || !p.line.product.sellable);
   const blockedByLimit = preview.overLimit.size > 0 && !canOverrideDiscount;
-  const paymentIssues = paymentView.rows.some((r) => r.amountError || r.tenderedError) || !paymentView.remaining.isZero();
-  const canComplete = lines.length > 0 && !lineIssues && !preview.bill.error && !preview.problems.length && !blockedByLimit && !paymentIssues && !pending;
+  const sellingOnAccount = onAccount && customer !== null;
+  const creditAmount = sellingOnAccount && paymentView.remaining.gt(0) ? paymentView.remaining : dec(0);
+  const credit = useMemo(() => {
+    if (!account || creditAmount.isZero()) return { problems: [], blocked: false, needsReason: false };
+    const problems = creditProblems({ creditLimit: account.creditLimit, balance: account.balance, overdue: account.overdueAmount }, creditAmount, {
+      blockWhenOverdue: account.onHold,
+    });
+    const blocked = problems.some((p) => !p.overridable) || (problems.length > 0 && !canOverrideCredit);
+    return { problems, blocked, needsReason: problems.length > 0 && !blocked };
+  }, [account, creditAmount, canOverrideCredit]);
+  const paymentIssues =
+    paymentView.rows.some((r) => r.amountError || r.tenderedError) || paymentView.remaining.lt(0) || (paymentView.remaining.gt(0) && !sellingOnAccount);
+  const creditIssues = credit.blocked || (credit.needsReason && !overrideReason.trim());
+  const canComplete =
+    lines.length > 0 && !lineIssues && !preview.bill.error && !preview.problems.length && !blockedByLimit && !paymentIssues && !creditIssues && !pending;
 
   async function complete() {
     if (pending) return;
@@ -346,7 +405,10 @@ function Till({
       return;
     }
     if (!canComplete) {
-      if (!paymentView.remaining.isZero()) toast.error(paymentView.remaining.gt(0) ? `Still to pay: ${formatAmount(paymentView.remaining)}` : "The payments are more than the bill.");
+      if (paymentIssues && !paymentView.remaining.isZero())
+        toast.error(paymentView.remaining.gt(0) ? `Still to pay: ${formatAmount(paymentView.remaining)}` : "The payments are more than the bill.");
+      else if (credit.blocked) toast.error("This credit isn't allowed. Take payment now, or ask a manager.");
+      else if (creditIssues) toast.error("Give a reason for allowing this credit.");
       else if (blockedByLimit) toast.error(`Discounts above ${maxDiscountPercent}% need a manager.`);
       else toast.error("Check the highlighted fields.");
       return;
@@ -367,6 +429,8 @@ function Till({
           reference: r.row.reference.trim() || null,
         })),
       expectedTotal: grandTotal.toFixed(2),
+      onAccount: creditAmount.gt(0),
+      creditOverrideReason: credit.needsReason ? overrideReason.trim() || null : null,
       idempotencyKey,
     };
     const check = saleCreateSchema.safeParse(body);
@@ -388,6 +452,10 @@ function Till({
         const ids = lines.map((l) => l.product.id);
         if (err.code === "PRICES_CHANGED" || err.code === "INSUFFICIENT_STOCK" || err.code === "PRODUCT_NOT_SELLABLE" || err.code === "PRICE_NOT_SET") {
           refresh(ids);
+        }
+        // The customer's balance changed meanwhile (another till, a payment): show the latest.
+        if (["CREDIT_LIMIT_EXCEEDED", "CUSTOMER_OVERDUE", "NO_CREDIT_ACCOUNT", "CREDIT_OVERRIDE_REASON_REQUIRED"].includes(err.code)) {
+          setAccountVersion((v) => v + 1);
         }
         const mapped: Record<string, string> = {};
         for (const [field, messages] of Object.entries(err.fieldErrors)) {
@@ -596,8 +664,11 @@ function Till({
           customer={customer}
           onChange={(c) => {
             setCustomer(c);
+            if (onAccount) chooseOnAccount(false);
             setErrors({});
           }}
+          account={account}
+          currency={currency}
           walkInName={walkInName}
           walkInPhone={walkInPhone}
           onWalkIn={(name, phone) => {
@@ -740,13 +811,60 @@ function Till({
               </Button>
             )}
 
+            {customer && grandTotal.gt(0) && (
+              <div className="space-y-2 rounded-lg border border-dashed p-3">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" className="size-4 accent-primary" checked={onAccount} onChange={(e) => chooseOnAccount(e.target.checked)} />
+                  Put the rest on {customer.name}&apos;s account
+                </label>
+                {onAccount && (
+                  <>
+                    <div className="flex items-baseline justify-between text-sm">
+                      <span className="text-muted-foreground">On account</span>
+                      <span className="text-lg font-semibold tabular-nums">{formatAmount(creditAmount)}</span>
+                    </div>
+                    {account && creditAmount.gt(0) && (
+                      <p className="text-xs text-muted-foreground">
+                        Due {formatDateOnly(account.dueDateIfSoldToday)} ({account.creditDays} days) · balance after this sale{" "}
+                        {formatAmount(dec(account.balance).plus(creditAmount))}
+                      </p>
+                    )}
+                    {credit.problems.map((p) => (
+                      <p key={p.code} className={`text-xs ${credit.blocked ? "text-destructive" : "text-amber-700 dark:text-amber-400"}`}>
+                        {p.code === "NO_CREDIT_ACCOUNT"
+                          ? `${customer.name} has no credit account. Set a credit limit on the customer first.`
+                          : p.code === "CREDIT_LIMIT_EXCEEDED"
+                            ? `${formatAmount(p.over)} over the credit limit of ${formatAmount(p.limit)}.`
+                            : `${formatAmount(p.overdue)} is overdue: credit is on hold.`}
+                        {p.overridable && (canOverrideCredit ? " You can allow it with a reason." : " A manager must allow it.")}
+                      </p>
+                    ))}
+                    {credit.needsReason && (
+                      <div>
+                        <Input
+                          aria-label="Reason for allowing this credit"
+                          placeholder="Reason for allowing this credit"
+                          maxLength={200}
+                          className="h-8"
+                          aria-invalid={!!errors.creditOverrideReason || !overrideReason.trim()}
+                          value={overrideReason}
+                          onChange={(e) => setOverrideReason(e.target.value)}
+                        />
+                        {errors.creditOverrideReason && <p className="mt-1 text-xs text-destructive">{errors.creditOverrideReason}</p>}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
             {paymentView.change.gt(0) && (
               <div className="flex items-baseline justify-between rounded-lg bg-emerald-50 px-3 py-2 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
                 <span className="font-medium">Change</span>
                 <span className="text-2xl font-semibold tabular-nums">{formatAmount(paymentView.change)}</span>
               </div>
             )}
-            {!paymentView.remaining.isZero() && lines.length > 0 && (
+            {!paymentView.remaining.isZero() && lines.length > 0 && !(sellingOnAccount && paymentView.remaining.gt(0)) && (
               <p className="text-right text-sm font-medium text-destructive tabular-nums">
                 {paymentView.remaining.gt(0) ? `Still to pay ${formatAmount(paymentView.remaining)}` : `Payments are ${formatAmount(paymentView.remaining.negated())} more than the bill`}
               </p>
@@ -970,10 +1088,15 @@ function CustomerPanel({
   onWalkIn,
   canAdd,
   error,
+  account,
+  currency,
 }: {
   inputRef: React.RefObject<HTMLInputElement | null>;
   customer: Customer | null;
   onChange: (c: Customer | null) => void;
+  /** The chosen customer's balance and credit (null while loading or without access). */
+  account: Account | null;
+  currency: string;
   walkInName: string;
   walkInPhone: string;
   onWalkIn: (name: string, phone: string) => void;
@@ -1046,7 +1169,27 @@ function CustomerPanel({
               Change
             </Button>
           </div>
-        ) : (
+        ) : null}
+        {customer && account && (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/50 px-3 py-2 text-xs">
+            <dt className="text-muted-foreground">Owes</dt>
+            <dd className="text-right font-medium tabular-nums">
+              {currency} {formatAmount(account.balance)}
+            </dd>
+            <dt className="text-muted-foreground">Credit available</dt>
+            <dd className="text-right tabular-nums">{account.available === null ? "No credit" : formatAmount(account.available)}</dd>
+            {dec(account.overdueAmount).gt(0) && (
+              <>
+                <dt className="text-destructive">Overdue</dt>
+                <dd className="text-right font-medium text-destructive tabular-nums">
+                  {formatAmount(account.overdueAmount)}
+                  {account.onHold && " · on hold"}
+                </dd>
+              </>
+            )}
+          </dl>
+        )}
+        {!customer && (
           <>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -1167,6 +1310,16 @@ function SaleDoneDialog({ done, currency, onClose }: { done: Done | null; curren
                 <p className="text-4xl font-semibold tabular-nums">
                   {currency} {formatAmount(done.changeAmount)}
                 </p>
+              </div>
+            )}
+            {dec(done.onAccount).gt(0) && (
+              <div className="rounded-lg bg-amber-50 p-4 text-amber-950 dark:bg-amber-950 dark:text-amber-100">
+                <p className="text-sm">Put on the customer&apos;s account</p>
+                <p className="text-3xl font-semibold tabular-nums">
+                  {currency} {formatAmount(done.onAccount)}
+                </p>
+                {done.dueDate && <p className="text-sm">Due by {formatDateOnly(done.dueDate)}</p>}
+                <p className="mt-2 text-xs">Print the receipt and have the customer sign it for the goods taken on credit.</p>
               </div>
             )}
             <div className="grid grid-cols-2 gap-2">

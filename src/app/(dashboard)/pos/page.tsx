@@ -37,6 +37,7 @@ export default async function PosPage() {
         currency={settings.localization.currency}
         maxDiscountPercent={settings.sales.maxDiscountPercent}
         canOverrideDiscount={can(user, "sales.discount_override")}
+        canOverrideCredit={can(user, "credit.override")}
         canAddCustomer={can(user, "customers.manage")}
         taxEnabled={settings.tax.enabled}
         pricesIncludeTax={settings.tax.pricesIncludeTax}

@@ -6,13 +6,15 @@ import { withDbRetry } from "@/lib/db-errors";
 import { BusinessRuleError, ConflictError, NotFoundError } from "@/lib/errors";
 import { can, requirePermission, type PermissionSubject } from "@/lib/permissions";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
-import { dec, formatAmount, roundMoney, type Decimal } from "@/lib/money";
-import { addDays, dayRange, localDateString, zonedMidnight } from "@/lib/dates";
+import { dec, formatAmount, maxDecimal, roundMoney, type Decimal } from "@/lib/money";
+import { addDays, dayRange, localDateString, parseDateOnly, toDateOnly, zonedMidnight } from "@/lib/dates";
 import { normalizePartNumber, normalizePhone, searchTokens } from "@/lib/catalog/normalize";
 import { isWholeNumber, type ReasonInput } from "@/lib/validations/common";
-import { computeSaleTotals, discountLimitViolations, salePaymentStatus, saleTotalsProblems, type SaleTotalsInput } from "@/lib/sales/totals";
+import { computeSaleTotals, discountLimitViolations, saleDue, salePaymentStatus, saleTotalsProblems, type SaleTotalsInput } from "@/lib/sales/totals";
 import type { SaleCreateInput, SaleListQuery } from "@/lib/validations/sales";
+import { creditDueDate, creditProblems, type CreditProblem } from "@/lib/sales/credit";
 import { applyMovement, lockLevels } from "@/repositories/inventory.repository";
+import { customerBalance, customerDue, lockCustomer, postCustomerEntry, type LockedCustomer } from "@/repositories/customer-ledger.repository";
 import { recordAudit } from "./audit.service";
 import { nextDocumentNumber } from "./document-number.service";
 import { getStockLocations, productSearchSql } from "./inventory.service";
@@ -34,12 +36,17 @@ import { getTaxContext } from "./tax-rate.service";
  *     same last unit (docs/DATABASE_DESIGN.md §6).
  *   * Cost: each line copies the average cost it leaves at (SAL-06). Later price or cost changes
  *     never alter a past sale.
- *   * Payments: Phase 5 sales are paid in full (credit sales arrive with customer accounts). Cash
- *     may be handed over in excess; the change is recorded (SAL-08).
+ *   * Payments: the payments must cover the bill, unless the cashier puts the rest on a registered
+ *     customer's account (`onAccount`, CRD-03): within the credit limit and with no overdue invoices,
+ *     or beyond that by a user with credit.override, who must give a reason (audit-logged). A
+ *     credit sale gets a due date (CRD-05). Cash may be handed over in excess; the change is
+ *     recorded (SAL-08).
+ *   * Customer account: a sale to a registered customer posts SALE (+ total) and SALE_PAYMENT
+ *     (− what was paid at the till) on their ledger, in the same transaction (CRD-02).
  *   * Repeats: a second submit with the same idempotency key returns the first sale (SAL-04).
  *
- * Locks, always in this order: products (share, by id) → inventory levels (by product id). Voids
- * and returns lock the sale row first.
+ * Locks, always in this order: customer → sale → products (share, by id) → inventory levels (by
+ * product id). Voids and returns lock the customer (if any), then the sale row.
  *
  * Cost visibility: sale costs and profit are shown only to users with products.view_cost.
  */
@@ -53,7 +60,17 @@ const lineError = (index: number, code: string, message: string, field = "quanti
 
 const byProductId = <T extends { productId: string }>(a: T, b: T) => (a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0);
 
-export type SavedSale = { id: string; invoiceNumber: string; grandTotal: string; changeAmount: string; replayed: boolean };
+export type SavedSale = {
+  id: string;
+  invoiceNumber: string;
+  grandTotal: string;
+  changeAmount: string;
+  /** Put on the customer's account (0 for a sale paid in full). */
+  onAccount: string;
+  /** YYYY-MM-DD, credit sales only. */
+  dueDate: string | null;
+  replayed: boolean;
+};
 
 // ── Completing a sale ───────────────────────────────────────────────────────
 
@@ -65,6 +82,8 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
   const [{ main }, settings] = await Promise.all([getStockLocations(), getAllSettings()]);
   const { branchId } = await prisma.inventoryLocation.findUniqueOrThrow({ where: { id: main.id }, select: { branchId: true } });
   const mayOverride = can(ctx.user, "sales.discount_override");
+  const mayOverrideCredit = can(ctx.user, "credit.override");
+  const today = localDateString(new Date(), settings.localization.timezone);
 
   try {
     return await withDbRetry(() =>
@@ -74,6 +93,7 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
         const again = await findByIdempotencyKey(ctx, input.idempotencyKey, tx);
         if (again) return again;
 
+        // The customer is locked first: their balance can't change until this sale commits.
         const customer = input.customerId ? await checkCustomer(tx, input.customerId) : null;
 
         // Products are share-locked in id order: a price or status change waits for this sale.
@@ -133,7 +153,41 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
           });
         }
 
-        const payments = await checkPayments(tx, input.payments, totals.grandTotal);
+        const payments = await checkPayments(tx, input.payments, totals.grandTotal, input.onAccount && customer !== null);
+        const paidNow = payments.reduce((s, p) => s.plus(p.amount), dec(0));
+        const onAccount = totals.grandTotal.minus(paidNow);
+
+        // CRD-03, CRD-08: credit within the limit, and not while invoices are overdue.
+        let creditOverride: { problems: string[]; reason: string; balance: string; limit: string | null } | null = null;
+        let dueDate: string | null = null;
+        if (onAccount.gt(0) && customer) {
+          const [balance, standing] = await Promise.all([customerBalance(tx, customer.id), customerDue(tx, customer.id, today)]);
+          const problems = creditProblems(
+            { creditLimit: customer.creditLimit, balance, overdue: standing.overdue },
+            onAccount,
+            { blockWhenOverdue: settings.sales.blockCreditWhenOverdue },
+          );
+          if (problems.length) {
+            const details = {
+              balance: balance.toFixed(2),
+              creditLimit: customer.creditLimit === null ? null : dec(customer.creditLimit).toFixed(2),
+              overdue: standing.overdue.toFixed(2),
+              onAccount: onAccount.toFixed(2),
+              problems: problems.map((p) => p.code),
+            };
+            const blocking = problems.find((p) => !p.overridable);
+            if (blocking || !mayOverrideCredit) {
+              const first = blocking ?? problems[0];
+              throw new BusinessRuleError(first.code, creditMessage(first, customer.name, onAccount, !blocking), details);
+            }
+            if (!input.creditOverrideReason) {
+              const message = `${problems.map((p) => creditMessage(p, customer.name, onAccount, false)).join(" ")} Give a reason to allow it.`;
+              throw new BusinessRuleError("CREDIT_OVERRIDE_REASON_REQUIRED", message, { ...details, fieldErrors: { creditOverrideReason: ["Give a reason for allowing this credit"] } });
+            }
+            creditOverride = { problems: details.problems, reason: input.creditOverrideReason, balance: details.balance, limit: details.creditLimit };
+          }
+          dueDate = creditDueDate(today, customer.creditDays, settings.sales.defaultCreditDays);
+        }
 
         // SAL-02: check every line against the stock, holding the rows until commit.
         const levels = await lockLevels(tx, ids, main.id);
@@ -158,7 +212,7 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
           return { ...l, totals: totals.lines[i], unitCost, lineCost: roundMoney(l.quantity.times(unitCost)) };
         });
         const costTotal = costed.reduce((s, l) => s.plus(l.lineCost), dec(0));
-        const paidAmount = payments.reduce((s, p) => s.plus(p.amount), dec(0));
+        const paidAmount = paidNow;
         const changeAmount = payments.reduce((s, p) => s.plus(p.change), dec(0));
 
         const invoiceNumber = await nextDocumentNumber(tx, "SALE");
@@ -179,6 +233,7 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
             costTotal: costTotal.toFixed(2),
             paidAmount: paidAmount.toFixed(2),
             paymentStatus: salePaymentStatus({ grandTotal: totals.grandTotal, paidAmount, returnedAmount: 0, refundedAmount: 0 }),
+            dueDate: dueDate ? parseDateOnly(dueDate) : null,
             currency: settings.localization.currency,
             notes: input.notes,
             idempotencyKey: input.idempotencyKey,
@@ -239,6 +294,26 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
           });
         }
 
+        // CRD-02: the sale and what was paid for it at the till, on the customer's account.
+        if (customer) {
+          await postCustomerEntry(tx, {
+            customerId: customer.id,
+            type: "SALE",
+            amount: totals.grandTotal,
+            source: { saleId: sale.id },
+            description: `Sale ${invoiceNumber}${dueDate ? `, due ${dueDate}` : ""}`,
+            createdById: ctx.user.id,
+          });
+          await postCustomerEntry(tx, {
+            customerId: customer.id,
+            type: "SALE_PAYMENT",
+            amount: paidAmount,
+            source: { saleId: sale.id },
+            description: `Paid at the till on ${invoiceNumber}`,
+            createdById: ctx.user.id,
+          });
+        }
+
         // Selling below cost is allowed (SAL-05) but recorded, so the owner can review it.
         const belowCost = costed.filter((l) => l.totals.lineTotal.minus(l.totals.taxAmount).lt(l.lineCost)).map((l) => l.product.sku);
         await recordAudit(tx, ctx, {
@@ -254,9 +329,19 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
             ...(overLimit.length ? { discountAboveLimit: true, maxDiscountPercent: settings.sales.maxDiscountPercent } : {}),
             ...(belowCost.length ? { soldBelowCost: belowCost } : {}),
             payments: payments.map((p) => ({ method: p.methodName, amount: p.amount.toFixed(2) })),
+            ...(onAccount.gt(0) ? { onAccount: onAccount.toFixed(2), dueDate } : {}),
+            ...(creditOverride ? { creditOverride } : {}),
           },
         });
-        return { id: sale.id, invoiceNumber, grandTotal: totals.grandTotal.toFixed(2), changeAmount: changeAmount.toFixed(2), replayed: false };
+        return {
+          id: sale.id,
+          invoiceNumber,
+          grandTotal: totals.grandTotal.toFixed(2),
+          changeAmount: changeAmount.toFixed(2),
+          onAccount: onAccount.toFixed(2),
+          dueDate,
+          replayed: false,
+        };
       }, TX_OPTIONS),
     );
   } catch (error) {
@@ -268,20 +353,34 @@ export async function createSale(ctx: ServiceContext, input: SaleCreateInput): P
   }
 }
 
-async function checkCustomer(db: Db, customerId: string) {
-  const customer = await db.customer.findUnique({ where: { id: customerId }, select: { id: true, name: true, isActive: true } });
+/** Lock the customer for the sale (their balance can't change until it commits) and check they can buy. */
+async function checkCustomer(tx: TxClient, customerId: string): Promise<LockedCustomer> {
+  const customer = await lockCustomer(tx, customerId);
   if (!customer) throw fieldError("CUSTOMER_NOT_FOUND", "customerId", "This customer no longer exists.");
   if (!customer.isActive) throw fieldError("CUSTOMER_INACTIVE", "customerId", `${customer.name} is inactive. Reactivate the customer or sell as a walk-in.`);
   return customer;
 }
 
+function creditMessage(problem: CreditProblem, name: string, amount: Decimal, askManager: boolean): string {
+  const manager = askManager ? " A manager can allow it." : "";
+  switch (problem.code) {
+    case "NO_CREDIT_ACCOUNT":
+      return `${name} has no credit account, so the full ${formatAmount(amount)} must be paid now. Set a credit limit on the customer to allow credit.`;
+    case "CREDIT_LIMIT_EXCEEDED":
+      return `This puts ${name} ${formatAmount(problem.over)} over their credit limit of ${formatAmount(problem.limit)}.${manager}`;
+    case "CUSTOMER_OVERDUE":
+      return `${name} has ${formatAmount(problem.overdue)} overdue. Take a payment first.${manager}`;
+  }
+}
+
 type CheckedPayment = { methodId: string; methodName: string; amount: Decimal; tendered: Decimal | null; change: Decimal; reference: string | null };
 
 /**
- * SAL-07, SAL-08: the payments must cover the bill exactly (Phase 5 has no credit sales). Only cash
- * may be handed over in excess; the difference is the change.
+ * SAL-07, SAL-08: the payments must cover the bill exactly, or (`allowShort`, a registered customer
+ * buying on account) at most the bill. Only cash may be handed over in excess; the difference is
+ * the change.
  */
-async function checkPayments(db: Db, payments: SaleCreateInput["payments"], grandTotal: Decimal): Promise<CheckedPayment[]> {
+async function checkPayments(db: Db, payments: SaleCreateInput["payments"], grandTotal: Decimal, allowShort: boolean): Promise<CheckedPayment[]> {
   const methods = new Map(
     (await db.paymentMethod.findMany({ where: { id: { in: payments.map((p) => p.paymentMethodId) } }, select: { id: true, name: true, kind: true, isActive: true } })).map((m) => [
       m.id,
@@ -300,11 +399,11 @@ async function checkPayments(db: Db, payments: SaleCreateInput["payments"], gran
     return { methodId: method.id, methodName: method.name, amount, tendered, change: tendered ? tendered.minus(amount) : dec(0), reference: p.reference };
   });
   const paid = checked.reduce((s, p) => s.plus(p.amount), dec(0));
-  if (!paid.eq(grandTotal)) {
+  if (paid.gt(grandTotal) || (paid.lt(grandTotal) && !allowShort)) {
     throw new BusinessRuleError(
       paid.lt(grandTotal) ? "PAYMENT_SHORT" : "PAYMENT_TOO_MUCH",
       paid.lt(grandTotal)
-        ? `The payments cover ${formatAmount(paid)} of ${formatAmount(grandTotal)}. Take the rest before completing the sale.`
+        ? `The payments cover ${formatAmount(paid)} of ${formatAmount(grandTotal)}. Take the rest, or put it on a registered customer's account.`
         : `The payments add up to ${formatAmount(paid)}, more than the bill (${formatAmount(grandTotal)}). Enter cash handed over in excess as the amount received, so the change is worked out.`,
       { grandTotal: grandTotal.toFixed(2), paid: paid.toFixed(2) },
     );
@@ -315,12 +414,28 @@ async function checkPayments(db: Db, payments: SaleCreateInput["payments"], gran
 async function findByIdempotencyKey(ctx: ServiceContext, key: string, db: Db = prisma): Promise<SavedSale | null> {
   const existing = await db.sale.findUnique({
     where: { idempotencyKey: key },
-    select: { id: true, invoiceNumber: true, soldById: true, grandTotal: true, payments: { select: { changeAmount: true } } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      soldById: true,
+      grandTotal: true,
+      dueDate: true,
+      payments: { select: { amount: true, changeAmount: true } },
+    },
   });
   if (!existing) return null;
   if (existing.soldById !== ctx.user.id) throw new ConflictError("This sale was already submitted by another user. Start a new sale.");
   const change = existing.payments.reduce((s, p) => s.plus(dec(p.changeAmount)), dec(0));
-  return { id: existing.id, invoiceNumber: existing.invoiceNumber, grandTotal: existing.grandTotal.toFixed(2), changeAmount: change.toFixed(2), replayed: true };
+  const paidAtTill = existing.payments.reduce((s, p) => s.plus(dec(p.amount)), dec(0));
+  return {
+    id: existing.id,
+    invoiceNumber: existing.invoiceNumber,
+    grandTotal: existing.grandTotal.toFixed(2),
+    changeAmount: change.toFixed(2),
+    onAccount: dec(existing.grandTotal).minus(paidAtTill).toFixed(2),
+    dueDate: existing.dueDate ? toDateOnly(existing.dueDate) : null,
+    replayed: true,
+  };
 }
 
 // ── Voiding ─────────────────────────────────────────────────────────────────
@@ -329,17 +444,34 @@ async function findByIdempotencyKey(ctx: ServiceContext, key: string, db: Db = p
  * SAL-09, SAL-12: cancel a sale made today, as if it never happened. The stock comes back at the
  * exact cost it left at (one SALE_VOID row per line, pointing at the SALE row it reverses) and the
  * customer gets their money back. Older sales, and sales with returns, are corrected with a return,
- * so a closed day's takings never change after the cash was counted.
+ * so a closed day's takings never change after the cash was counted. A credit sale that a customer
+ * payment has been put against can't be voided until that payment is voided (CRD-07). For a
+ * registered customer, SALE_VOID and SALE_VOID_REFUND reverse the sale on their account.
  */
 export async function voidSale(ctx: ServiceContext, id: string, input: ReasonInput): Promise<{ id: string; invoiceNumber: string; replayed: boolean }> {
   requirePermission(ctx.user, "sales.void");
   await consumeRateLimit(`sale:${ctx.user.id}`, RATE_LIMITS.salesDocuments);
   const localization = await getSetting("localization");
 
+  const head = await prisma.sale.findUnique({ where: { id }, select: { customerId: true } });
+  if (!head) throw new NotFoundError("Sale");
+
   return withDbRetry(() =>
     prisma.$transaction(async (tx) => {
+      // Lock order: customer → sale (the customer of a sale never changes).
+      if (head.customerId) await lockCustomer(tx, head.customerId);
       const sale = await lockSale(tx, id);
       if (sale.status === "VOIDED") return { id, invoiceNumber: sale.invoiceNumber, replayed: true };
+      const payments = await tx.customerPaymentAllocation.findMany({
+        where: { saleId: id, payment: { status: "POSTED" } },
+        select: { payment: { select: { receiptNumber: true } } },
+      });
+      if (payments.length) {
+        throw new BusinessRuleError(
+          "SALE_HAS_PAYMENTS",
+          `Customer payment ${[...new Set(payments.map((p) => p.payment.receiptNumber))].join(", ")} was put against ${sale.invoiceNumber}. Void that payment first, or take a return instead.`,
+        );
+      }
       if (await tx.salesReturn.count({ where: { saleId: id } })) {
         throw new BusinessRuleError("SALE_HAS_RETURNS", `${sale.invoiceNumber} has returns, so it can't be voided. Take a return for the rest of the goods instead.`);
       }
@@ -372,6 +504,24 @@ export async function voidSale(ctx: ServiceContext, id: string, input: ReasonInp
         });
       }
       await tx.sale.update({ where: { id }, data: { status: "VOIDED", voidedAt: new Date(), voidedById: ctx.user.id, voidReason: input.reason } });
+      if (sale.customerId) {
+        await postCustomerEntry(tx, {
+          customerId: sale.customerId,
+          type: "SALE_VOID",
+          amount: sale.grandTotal,
+          source: { saleId: id },
+          description: `Sale ${sale.invoiceNumber} voided: ${input.reason}`,
+          createdById: ctx.user.id,
+        });
+        await postCustomerEntry(tx, {
+          customerId: sale.customerId,
+          type: "SALE_VOID_REFUND",
+          amount: sale.paidAmount,
+          source: { saleId: id },
+          description: `Money given back for voided ${sale.invoiceNumber}`,
+          createdById: ctx.user.id,
+        });
+      }
       await recordAudit(tx, ctx, {
         action: "sale.voided",
         entityType: "Sale",
@@ -509,6 +659,11 @@ function localDayStart(date: string, timeZone: string): Date {
 function saleWhere(query: SaleListQuery, timeZone: string): Prisma.SaleWhereInput {
   const and: Prisma.SaleWhereInput[] = [];
   if (query.status) and.push({ status: query.status });
+  if (query.payment === "OVERDUE") {
+    and.push({ status: "COMPLETED", paymentStatus: { not: "PAID" }, dueDate: { lt: parseDateOnly(localDateString(new Date(), timeZone)) } });
+  } else if (query.payment) {
+    and.push({ status: "COMPLETED", paymentStatus: query.payment });
+  }
   if (query.customerId) and.push({ customerId: query.customerId });
   if (query.soldById) and.push({ soldById: query.soldById });
   if (query.from) and.push({ soldAt: { gte: localDayStart(query.from, timeZone) } });
@@ -529,6 +684,15 @@ function saleWhere(query: SaleListQuery, timeZone: string): Prisma.SaleWhereInpu
   return { AND: and };
 }
 
+/** What is still owed on a sale and whether it is overdue (shop calendar `today`, YYYY-MM-DD). */
+export function saleDueInfo(
+  s: { status: string; grandTotal: Prisma.Decimal; paidAmount: Prisma.Decimal; returnedAmount: Prisma.Decimal; refundedAmount: Prisma.Decimal; dueDate: Date | null },
+  today: string,
+) {
+  const due = s.status === "COMPLETED" ? maxDecimal(saleDue(s), dec(0)) : dec(0);
+  return { amountDue: due.toFixed(2), overdue: due.gt(0) && s.dueDate !== null && toDateOnly(s.dueDate) < today };
+}
+
 export async function listSales(user: PermissionSubject, query: SaleListQuery) {
   requirePermission(user, "sales.view");
   const localization = await getSetting("localization");
@@ -542,8 +706,11 @@ export async function listSales(user: PermissionSubject, query: SaleListQuery) {
         status: true,
         soldAt: true,
         grandTotal: true,
+        paidAmount: true,
         returnedAmount: true,
+        refundedAmount: true,
         paymentStatus: true,
+        dueDate: true,
         walkInName: true,
         customer: { select: { id: true, name: true } },
         soldBy: { select: { fullName: true } },
@@ -557,8 +724,13 @@ export async function listSales(user: PermissionSubject, query: SaleListQuery) {
     prisma.sale.count({ where }),
     prisma.sale.aggregate({ where: { AND: [where, { status: "COMPLETED" }] }, _sum: { grandTotal: true, returnedAmount: true }, _count: true }),
   ]);
+  const today = localDateString(new Date(), localization.timezone);
   return {
-    rows: rows.map(({ payments, ...r }) => ({ ...r, paymentMethods: [...new Set(payments.map((p) => p.paymentMethod.name))] })),
+    rows: rows.map(({ payments, ...r }) => ({
+      ...r,
+      paymentMethods: [...new Set(payments.map((p) => p.paymentMethod.name))],
+      ...saleDueInfo(r, today),
+    })),
     total,
     page: query.page,
     pageSize: query.pageSize,
@@ -586,11 +758,29 @@ export async function getSale(user: PermissionSubject, id: string) {
       payments: { orderBy: { receivedAt: "asc" }, include: { paymentMethod: { select: { name: true, kind: true } } } },
       returns: {
         orderBy: { createdAt: "asc" },
-        select: { id: true, returnNumber: true, createdAt: true, totalAmount: true, refundAmount: true, reason: true, refundMethod: { select: { name: true } } },
+        select: {
+          id: true,
+          returnNumber: true,
+          createdAt: true,
+          totalAmount: true,
+          creditAmount: true,
+          refundAmount: true,
+          reason: true,
+          refundMethod: { select: { name: true } },
+        },
+      },
+      paymentAllocations: {
+        orderBy: { payment: { createdAt: "asc" } },
+        select: {
+          id: true,
+          amount: true,
+          payment: { select: { id: true, receiptNumber: true, receivedOn: true, status: true, paymentMethod: { select: { name: true } } } },
+        },
       },
     },
   });
   if (!sale) throw new NotFoundError("Sale");
+  const localization = await getSetting("localization");
   const returned = await prisma.salesReturnItem.groupBy({
     by: ["saleItemId"],
     where: { saleItemId: { in: sale.items.map((i) => i.id) } },
@@ -616,6 +806,9 @@ export async function getSale(user: PermissionSubject, id: string) {
       };
     }),
     changeAmount: sale.payments.reduce((s, p) => s.plus(dec(p.changeAmount)), dec(0)).toFixed(2),
+    /** Paid at the till (the rest of paidAmount came from customer payments). */
+    paidAtTill: sale.payments.reduce((s, p) => s.plus(dec(p.amount)), dec(0)).toFixed(2),
+    ...saleDueInfo(sale, localDateString(new Date(), localization.timezone)),
   };
 }
 export type SaleDetail = Awaited<ReturnType<typeof getSale>>;
