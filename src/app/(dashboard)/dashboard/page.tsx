@@ -10,6 +10,7 @@ import { getSetting } from "@/services/settings.service";
 import { getStockSummary } from "@/services/inventory.service";
 import { getPayablesSummary } from "@/services/supplier-account.service";
 import { getSalesToday } from "@/services/sale.service";
+import { getReceivablesSummary } from "@/services/customer-account.service";
 import { localDateString } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 
@@ -27,10 +28,11 @@ export default async function DashboardPage() {
   await connection();
   const [user, shop] = await Promise.all([requirePageUser(), getSetting("shop.profile")]);
   const links = SETUP_LINKS.filter((l) => can(user, l.permission));
-  const [stock, payables, sales, localization] = await Promise.all([
+  const [stock, payables, sales, receivables, localization] = await Promise.all([
     can(user, "inventory.view") ? getStockSummary(user) : null,
     can(user, "purchases.view") ? getPayablesSummary(user) : null,
     can(user, "sales.view") ? getSalesToday(user) : null,
+    can(user, "customers.view") ? getReceivablesSummary(user) : null,
     getSetting("localization"),
   ]);
   const today = localDateString(new Date(), localization.timezone);
@@ -83,7 +85,25 @@ export default async function DashboardPage() {
         },
       ]
     : [];
-  const cards = [...salesCards, ...stockCards.map((c) => ({ ...c, alert: false })), ...payableCards];
+  const receivableCards = receivables
+    ? [
+        {
+          label: "Owed by customers",
+          value: formatMoney(receivables.owed, localization.currency),
+          href: "/sales/receivables",
+          hint: `${receivables.customers} ${receivables.customers === 1 ? "customer" : "customers"} with unpaid credit sales`,
+          alert: false,
+        },
+        {
+          label: "Overdue from customers",
+          value: formatMoney(receivables.overdue, localization.currency),
+          href: "/sales/receivables?overdue=1",
+          hint: `${receivables.overdueCustomers} ${receivables.overdueCustomers === 1 ? "customer" : "customers"} past a due date`,
+          alert: Number(receivables.overdue) > 0,
+        },
+      ]
+    : [];
+  const cards = [...salesCards, ...receivableCards, ...stockCards.map((c) => ({ ...c, alert: false })), ...payableCards];
 
   return (
     <>

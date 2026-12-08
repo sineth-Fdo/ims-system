@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { FileTextIcon, PrinterIcon, Undo2Icon } from "lucide-react";
+import { BanknoteIcon, FileTextIcon, PrinterIcon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -10,10 +10,11 @@ import { AccessDenied } from "@/components/shared/states";
 import { DetailList } from "@/components/shared/detail-list";
 import { VoidButton } from "@/components/purchases/void-button";
 import { SaleStatusBadge } from "@/components/sales/status-badges";
+import { PaymentStatusBadge } from "@/components/purchases/status-badges";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { NotFoundError } from "@/lib/errors";
-import { formatDateTime } from "@/lib/dates";
+import { formatDateOnly, formatDateTime } from "@/lib/dates";
 import { dec, formatAmount, formatMoney } from "@/lib/money";
 import { formatQty } from "@/lib/inventory/labels";
 import { saleCustomerName } from "@/lib/sales/labels";
@@ -39,7 +40,11 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
   const money = (v: Parameters<typeof formatMoney>[0]) => formatMoney(v, localization.currency);
   const completed = sale.status === "COMPLETED";
   const returnable = completed && sale.items.some((i) => dec(i.quantity).gt(dec(i.returnedQuantity)));
-  const voidable = can(user, "sales.void") && canVoidSale({ status: sale.status, soldAt: sale.soldAt, returnCount: sale.returns.length }, tz);
+  const postedPayments = sale.paymentAllocations.filter((a) => a.payment.status === "POSTED");
+  const voidable =
+    can(user, "sales.void") && postedPayments.length === 0 && canVoidSale({ status: sale.status, soldAt: sale.soldAt, returnCount: sale.returns.length }, tz);
+  const owed = dec(sale.amountDue);
+  const onAccount = sale.grandTotal.minus(dec(sale.paidAtTill));
   const showCost = sale.costTotal !== null;
   const anyDiscount = sale.items.some((i) => !i.discountAmount.isZero() || !i.billDiscountShare.isZero());
   const anyTax = !sale.taxTotal.isZero();
@@ -66,6 +71,13 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
                 <FileTextIcon /> A4 invoice
               </a>
             </Button>
+            {owed.gt(0) && sale.customer && can(user, "customer_payments.manage") && (
+              <Button asChild>
+                <Link href={`/sales/payments/new?customerId=${sale.customer.id}&saleId=${sale.id}`}>
+                  <BanknoteIcon /> Receive payment
+                </Link>
+              </Button>
+            )}
             {returnable && can(user, "returns.sales") && (
               <Button variant="outline" asChild>
                 <Link href={`/sales/${sale.id}/return`}>
@@ -78,7 +90,7 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
                 url={`/api/sales/${sale.id}/void`}
                 label="Void sale"
                 title={`Void ${sale.invoiceNumber}?`}
-                description={`Use this for a sale rung up by mistake. The stock goes back on the shelf and the customer gets ${money(sale.paidAmount)} back, the way they paid. The sale stays in the history, marked voided. This can't be undone.`}
+                description={`Use this for a sale rung up by mistake. The stock goes back on the shelf and the customer gets ${money(sale.paidAmount)} back, the way they paid${onAccount.gt(0) ? `; the ${money(onAccount)} put on their account is cancelled` : ""}. The sale stays in the history, marked voided. This can't be undone.`}
                 done={`${sale.invoiceNumber} voided. Give the customer back ${money(sale.paidAmount)}.`}
               />
             )}
@@ -98,7 +110,15 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
         <CardContent>
           <DetailList
             items={[
-              { label: "Status", value: <SaleStatusBadge status={sale.status} /> },
+              {
+                label: "Status",
+                value: (
+                  <span className="flex flex-wrap gap-1">
+                    <SaleStatusBadge status={sale.status} />
+                    {completed && sale.customer && <PaymentStatusBadge status={sale.paymentStatus} overdue={sale.overdue} />}
+                  </span>
+                ),
+              },
               {
                 label: "Customer",
                 value: sale.customer ? (
@@ -111,13 +131,29 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
               },
               { label: "Cashier", value: sale.soldBy.fullName },
               {
-                label: "Paid",
+                label: "Paid at the till",
                 value: sale.payments.length
                   ? sale.payments
                       .map((p) => `${p.paymentMethod.name} ${formatAmount(p.amount)}${p.reference ? ` (${p.reference})` : ""}`)
                       .join(" · ")
-                  : "Nothing to pay",
+                  : onAccount.gt(0)
+                    ? "Nothing"
+                    : "Nothing to pay",
               },
+              ...(onAccount.gt(0)
+                ? [
+                    {
+                      label: "On account",
+                      value: (
+                        <span>
+                          {money(onAccount)}
+                          {sale.dueDate && <span className={sale.overdue ? "font-medium text-destructive" : "text-muted-foreground"}> · due {formatDateOnly(sale.dueDate)}</span>}
+                        </span>
+                      ),
+                    },
+                    ...(completed ? [{ label: "Still owed", value: <span className={owed.gt(0) ? "font-medium" : ""}>{money(owed)}</span> }] : []),
+                  ]
+                : []),
               ...(dec(sale.changeAmount).gt(0) ? [{ label: "Change given", value: money(sale.changeAmount) }] : []),
               ...(!sale.returnedAmount.isZero() ? [{ label: "Returned", value: `${money(sale.returnedAmount)} · ${money(sale.refundedAmount)} refunded` }] : []),
               ...(profit !== null ? [{ label: "Gross profit", value: `${money(profit)}${!returnedRevenue.isZero() ? " (after returns)" : ""}` }] : []),
@@ -211,7 +247,40 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
                   </span>
                   <span className="tabular-nums">
                     {formatAmount(r.totalAmount)}
-                    {!r.refundAmount.isZero() && <span className="text-muted-foreground"> · refunded by {r.refundMethod?.name}</span>}
+                    {!r.creditAmount.isZero() && <span className="text-muted-foreground"> · {formatAmount(r.creditAmount)} off what was owed</span>}
+                    {!r.refundAmount.isZero() && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        · {formatAmount(r.refundAmount)} refunded by {r.refundMethod?.name}
+                      </span>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
+      {sale.paymentAllocations.length > 0 && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle className="text-base">Payments received</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ul className="divide-y text-sm">
+              {sale.paymentAllocations.map((a) => (
+                <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span>
+                    <Link href={`/sales/payments/${a.payment.id}`} className="font-mono font-medium hover:underline">
+                      {a.payment.receiptNumber}
+                    </Link>{" "}
+                    <span className="text-muted-foreground">
+                      · {formatDateOnly(a.payment.receivedOn)} · {a.payment.paymentMethod.name}
+                    </span>
+                  </span>
+                  <span className={`tabular-nums ${a.payment.status === "VOIDED" ? "text-muted-foreground line-through" : ""}`}>
+                    {formatAmount(a.amount)}
+                    {a.payment.status === "VOIDED" && <span className="ml-1 no-underline">(voided)</span>}
                   </span>
                 </li>
               ))}
@@ -220,7 +289,11 @@ export default async function SaleDetailPage({ params }: PageProps<"/sales/[id]"
         </Card>
       )}
       {completed && !voidable && can(user, "sales.void") && sale.returns.length === 0 && (
-        <p className="mt-4 text-xs text-muted-foreground">Only today&apos;s sales can be voided. To correct an earlier sale, take a return.</p>
+        <p className="mt-4 text-xs text-muted-foreground">
+          {postedPayments.length > 0
+            ? "A customer payment was put against this sale, so it can't be voided. Void that payment first, or take a return."
+            : "Only today's sales can be voided. To correct an earlier sale, take a return."}
+        </p>
       )}
     </>
   );

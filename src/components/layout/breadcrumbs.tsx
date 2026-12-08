@@ -11,11 +11,12 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { SEGMENT_LABELS } from "./nav-config";
+import { PATH_LABELS, SEGMENT_LABELS } from "./nav-config";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function label(segment: string) {
+function label(segment: string, href: string) {
+  if (PATH_LABELS[href]) return PATH_LABELS[href];
   if (SEGMENT_LABELS[segment]) return SEGMENT_LABELS[segment];
   if (UUID_RE.test(segment)) return "Details";
   return segment.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase());
@@ -37,10 +38,10 @@ export function Breadcrumbs() {
               {i > 0 && <BreadcrumbSeparator />}
               <BreadcrumbItem>
                 {last ? (
-                  <BreadcrumbPage>{label(segment)}</BreadcrumbPage>
+                  <BreadcrumbPage>{label(segment, href)}</BreadcrumbPage>
                 ) : (
                   <BreadcrumbLink asChild>
-                    <Link href={href}>{label(segment)}</Link>
+                    <Link href={href}>{label(segment, href)}</Link>
                   </BreadcrumbLink>
                 )}
               </BreadcrumbItem>

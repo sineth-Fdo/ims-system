@@ -53,6 +53,7 @@ export default async function CustomersPage({ searchParams }: PageProps<"/custom
                 <TableHead>Customer</TableHead>
                 <TableHead>Phone</TableHead>
                 <TableHead className="hidden text-right md:table-cell">Credit limit</TableHead>
+                <TableHead className="text-right">Owes</TableHead>
                 <TableHead>Status</TableHead>
               </TableRow>
             </TableHeader>
@@ -67,6 +68,9 @@ export default async function CustomersPage({ searchParams }: PageProps<"/custom
                   </TableCell>
                   <TableCell>{c.phone ?? "—"}</TableCell>
                   <TableCell className="hidden text-right tabular-nums md:table-cell">{c.creditLimit ? formatAmount(c.creditLimit) : "No credit"}</TableCell>
+                  <TableCell className={`text-right tabular-nums ${Number(c.balance) > 0 ? "font-medium" : "text-muted-foreground"}`}>
+                    {Number(c.balance) !== 0 ? formatAmount(c.balance) : "—"}
+                  </TableCell>
                   <TableCell>
                     <ActiveBadge active={c.isActive} />
                   </TableCell>

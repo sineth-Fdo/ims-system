@@ -152,18 +152,34 @@ The five documents in `docs/`. No code changes.
 - Tests: 196 unit + 121 integration = 317. New: totals (rounding, cent-exact bill discount, inclusive/exclusive tax), discount limit (slack, bill share), return values (exact remainder, never more than left), validation; integration covering server pricing and the cost snapshot, `PRICES_CHANGED`, discount limit vs override, below-cost audit, all-shortages rollback, unsellable / unpriced / fractional products, payments and change, walk-ins vs customers, idempotency (parallel), **last unit sold once by two tills**, cost hiding and permissions, vehicle/part-number search, void reversal (re-averaging, reversal link, takings) and the same-day rule, partial returns refunding exactly, sellable vs damaged returns at the sale's cost, refund method, return window, tax on/off/inclusive/exclusive with rate snapshots, single default rate, DB guards, and ledger reconciliation.
 
 **Changes from the original plan**
-- **All Phase 5 sales are paid in full**; credit sales (and the customer ledger) come with Phase 6. Account credit on returns is therefore always 0 for now.
+- **All Phase 5 sales are paid in full**; credit sales (and the customer ledger) come with Phase 6. Account credit on returns is therefore always 0 for now. *(Done in Phase 6.)*
 - The client can't send a price at all; instead it sends the total it showed, and the sale is refused if prices changed meanwhile.
 - **Void only on the day of the sale**; later corrections are returns (closed days' takings never change).
 - Return period setting (default no limit), with a manager override.
 - Products without a selling price can't be sold.
 - Tax rates per product, prices inclusive or exclusive of tax (setting), registration number on tax invoices.
 
-## Phase 6: Customer credit
-- Credit sale rules (limit, override), due dates.
-- Customer payments with FIFO / manual allocation, receipts, void by reversal.
-- Customer account statement (running balance), outstanding and overdue ageing report.
-- **Tests:** balance derivation, partial payments, allocation, credit limit enforcement, return credit, statement opening balance.
+## Phase 6: Customer credit ✅ (completed 2026-12-08)
+
+**Delivered**
+- Migration `customer_credit`: `sale.due_date`; `customer_opening_balance`, `customer_payment`, `customer_payment_allocation` (to a sale **or** an opening balance) and `customer_ledger_entry` (signed amounts, exactly one source). Hand-written SQL: sign CHECK per ledger type, one-source CHECK, due date only for customer sales and required while something is owed, opening balance / payment amount and void-field CHECKs, guard triggers (`customer_payment` only POSTED → VOIDED; opening balance only its paid amount and void fields), append-only + no-truncate on the ledger and allocations, RLS. **Backfill**: ledger rows for every Phase 5 customer sale, void and return, so existing balances reconcile from day one.
+- Services:
+  - **Credit sales** (`sale.service.ts`): the till asks for credit explicitly (`onAccount`); the customer row is locked first so two tills can't both use the last of a limit; limit, no-credit-account and overdue (credit hold) checks; manager override with a reason, audited; due date = shop-local today + customer credit days (or the default). Every registered-customer sale posts SALE and SALE_PAYMENT ledger rows; voids post the mirror rows and are refused while customer payments are allocated to the sale.
+  - **Returns** reduce what is still owed on the sale first, then refund (RETURN / REFUND ledger rows).
+  - **Customer payments** (`customer-payment.service.ts`): oldest-invoice-first or manual allocation (opening balance before sales), idempotent, rate-limited, `RCP-…` receipt numbers, no overpayment, no future dates; void reverses the allocations and the ledger (bounced cheque).
+  - **Opening balances** (`credit.adjust`): what a customer owed before the system, with its own due date; paid like an invoice; voidable while unpaid.
+  - **Account** (`customer-account.service.ts`): balance, available credit, overdue amount and oldest overdue date, credit hold, open invoices; **statement** for any date range with opening balance and running balance (max 1,000 rows, then a "narrow the dates" note); **receivables ageing** (current, 1–30, 31–60, 61–90, 90+ days overdue) with totals.
+- Pages: POS "Put the rest on the account" with live balance, available credit, due date, override reason and the problems explained; success dialog shows the amount on account and due date; receipts and A4 invoices show ON ACCOUNT, the due date, later payments, the balance due and a signature line. **Customer payments** list / new (customer picker, invoice table with an oldest-first preview or a manual split) / detail with void; **80 mm payment receipt** with the new balance; **Owed by customers** (ageing); customer page with summary cards and tabs (account statement with opening balance, open invoices, sales, payments); **printable A4 statement**; "Owes" column on customers; payment filter (unpaid / part paid / overdue) and "owed" on the sales list; payments received on the sale detail; dashboard "Owed by customers" and "Overdue from customers"; Sales setting "Block credit while invoices are overdue".
+- 9 API route files, all behind `withApi` with a permission (`customers.view`, `customer_payments.manage`, `customer_payments.void`, `credit.adjust`).
+- Tests: 358 in total (24 files). New: credit rules, due dates, ageing buckets and oldest-first allocation (unit); credit sale within / over the limit / no credit account / overdue hold / override with reason, **two tills racing the last of a limit**, walk-ins can't buy on credit, partial and full payments, manual allocation, overpayment and future dates refused, **parallel payments**, idempotent replay, payment void (bounced cheque after a cash refund), sale void blocked by payments, return credit vs refund, opening balance (paid, voided, voiding refused once paid), statement opening and running balances, ageing report, DB guards and ledger reconciliation (integration).
+
+**Changes from the original plan**
+- **No floating account credit**: a payment can't be more than is owed (as for suppliers, RET-06). Change is given back instead, so the balance never goes below 0.
+- Credit is never assumed: an unpaid remainder only goes on the account when the cashier ticks it, so a forgotten payment can't silently become credit.
+- A **credit hold** while invoices are overdue (setting, default on); a manager may override it with a reason.
+- **Opening balances** (with their own due date) replace general manual adjustments. Write-offs and other adjustments are deferred to a later phase.
+- The CHECK `refunded ≤ paid` on sales was dropped: a cheque bounced after a cash refund legitimately leaves refunded > paid.
+- Ledger types are explicit pairs (SALE / SALE_VOID, PAYMENT / PAYMENT_VOID, SALE_PAYMENT / SALE_VOID_REFUND, OPENING_BALANCE / OPENING_BALANCE_VOID, RETURN, REFUND) instead of a generic REVERSAL, so a statement line always says what happened.
 
 ## Phase 7: Dashboard & reports
 - Dashboard cards and charts (all from queries; cost figures only for users with `reports.financial`).

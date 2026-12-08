@@ -63,6 +63,13 @@ export const saleCreateSchema = z
     lines: z.array(saleLineSchema).min(1, "Add at least one product").max(MAX_SALE_LINES, `At most ${MAX_SALE_LINES} products per sale`),
     payments: z.array(salePaymentSchema).max(MAX_SALE_PAYMENTS, `At most ${MAX_SALE_PAYMENTS} payments`).default([]),
     /**
+     * Put what the payments don't cover on the customer's account (a credit sale, CRD-03). Must be
+     * asked for explicitly, so a payment the cashier forgot to enter never becomes credit by accident.
+     */
+    onAccount: z.boolean().default(false),
+    /** Needed (with credit.override) to sell beyond the credit limit or with overdue invoices. Audit-logged. */
+    creditOverrideReason: optionalText(200),
+    /**
      * The total the cashier saw. Not used to compute anything: if the server's total differs (a
      * price changed meanwhile), the sale is refused so the customer is never charged a surprise.
      */
@@ -83,6 +90,9 @@ export const saleCreateSchema = z
         ctx.addIssue({ code: "custom", path: ["payments", i, "tendered"], message: "The amount handed over is less than this payment" });
       }
     });
+    if (value.onAccount && !value.customerId) {
+      ctx.addIssue({ code: "custom", path: ["customerId"], message: "Choose a registered customer to sell on account" });
+    }
     if (value.customerId && (value.walkInName || value.walkInPhone)) {
       ctx.addIssue({ code: "custom", path: ["walkInName"], message: "Walk-in details are only for sales without a customer" });
     }
@@ -92,8 +102,12 @@ export const saleCreateSchema = z
 export type SaleCreateInput = z.infer<typeof saleCreateSchema>;
 export type SaleCreateFormValues = z.input<typeof saleCreateSchema>;
 
+export const SALE_PAYMENT_FILTERS = ["UNPAID", "PARTIALLY_PAID", "PAID", "OVERDUE"] as const;
+
 export const saleListQuery = paginationQuery.extend({
   status: z.enum(SALE_STATUSES).optional().catch(undefined),
+  /** Payment state of completed sales; OVERDUE = still owed after the due date. */
+  payment: z.enum(SALE_PAYMENT_FILTERS).optional().catch(undefined),
   /** Calendar days in the shop's timezone, inclusive. */
   from: dateOnly.optional().catch(undefined),
   to: dateOnly.optional().catch(undefined),

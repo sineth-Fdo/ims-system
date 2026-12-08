@@ -9,11 +9,13 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DateRangeFilter, FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
 import { SaleStatusBadge } from "@/components/sales/status-badges";
+import { PaymentStatusBadge } from "@/components/purchases/status-badges";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateTime, shopPeriods } from "@/lib/dates";
 import { formatAmount, formatMoney } from "@/lib/money";
 import { SALE_STATUS_OPTIONS, saleCustomerName } from "@/lib/sales/labels";
+import { PAYMENT_FILTER_OPTIONS } from "@/lib/purchases/labels";
 import { saleListQuery } from "@/lib/validations/sales";
 import { listSales } from "@/services/sale.service";
 import { getSetting } from "@/services/settings.service";
@@ -28,7 +30,7 @@ export default async function SalesPage({ searchParams }: PageProps<"/sales">) {
   const parsed = saleListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : saleListQuery.parse({});
   const [result, localization] = await Promise.all([listSales(user, query), getSetting("localization")]);
-  const filtered = !!(query.q || query.status || query.from || query.to || query.customerId || query.soldById);
+  const filtered = !!(query.q || query.status || query.payment || query.from || query.to || query.customerId || query.soldById);
   const periods = shopPeriods(localization.timezone);
   const money = (v: Parameters<typeof formatMoney>[0]) => formatMoney(v, localization.currency);
 
@@ -50,6 +52,7 @@ export default async function SalesPage({ searchParams }: PageProps<"/sales">) {
       <Toolbar>
         <SearchInput placeholder="Invoice, customer, phone or product…" />
         <FilterSelect param="status" label="Status" allLabel="All statuses" options={SALE_STATUS_OPTIONS} />
+        <FilterSelect param="payment" label="Payment" allLabel="Paid or not" options={PAYMENT_FILTER_OPTIONS} />
         <DateRangeFilter {...periods} />
       </Toolbar>
       <Card className="mb-4 py-4">
@@ -94,12 +97,14 @@ export default async function SalesPage({ searchParams }: PageProps<"/sales">) {
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       <SaleStatusBadge status={s.status} />
+                      {s.status === "COMPLETED" && s.paymentStatus !== "PAID" && <PaymentStatusBadge status={s.paymentStatus} overdue={s.overdue} />}
                       {s._count.returns > 0 && <span className="text-xs text-muted-foreground">{s._count.returns === 1 ? "1 return" : `${s._count.returns} returns`}</span>}
                     </div>
                   </TableCell>
                   <TableCell className={`text-right tabular-nums ${s.status === "VOIDED" ? "line-through" : ""}`}>
                     {formatAmount(s.grandTotal)}
                     {!s.returnedAmount.isZero() && <div className="text-xs text-muted-foreground no-underline">−{formatAmount(s.returnedAmount)} returned</div>}
+                    {Number(s.amountDue) > 0 && <div className={`text-xs ${s.overdue ? "text-destructive" : "text-muted-foreground"}`}>{formatAmount(s.amountDue)} owed</div>}
                   </TableCell>
                   <TableCell className="hidden text-sm md:table-cell">{s.paymentMethods.join(", ") || "—"}</TableCell>
                   <TableCell className="hidden text-sm lg:table-cell">{s.soldBy.fullName}</TableCell>
