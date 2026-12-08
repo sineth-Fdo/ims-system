@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { MovementsTable } from "@/components/inventory/movements-table";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -30,6 +31,7 @@ export default async function MovementsPage({ searchParams }: PageProps<"/invent
     getSetting("localization"),
     query.productId ? prisma.product.findUnique({ where: { id: query.productId }, select: { id: true, sku: true, name: true } }) : null,
   ]);
+  keepPageInRange("/inventory/movements", params, result);
   const filtered = !!(query.q || query.type || query.locationId || query.productId);
 
   return (

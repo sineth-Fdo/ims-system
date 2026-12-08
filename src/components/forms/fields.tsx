@@ -93,14 +93,22 @@ export function SelectField<T extends FieldValues>({
   disabled,
   options,
   placeholder = "Select…",
-}: BaseProps<T> & { options: { value: string; label: string }[]; placeholder?: string }) {
+  labelAction,
+}: BaseProps<T> & { options: { value: string; label: string }[]; placeholder?: string; labelAction?: React.ReactNode }) {
   return (
     <Controller
       control={control}
       name={name}
       render={({ field, fieldState }) => (
         <Field data-invalid={fieldState.invalid || undefined}>
-          <FieldLabel htmlFor={name}>{label}</FieldLabel>
+          {labelAction ? (
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor={name}>{label}</FieldLabel>
+              {labelAction}
+            </div>
+          ) : (
+            <FieldLabel htmlFor={name}>{label}</FieldLabel>
+          )}
           <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
             <SelectTrigger id={name} aria-invalid={fieldState.invalid} className="w-full" onBlur={field.onBlur}>
               <SelectValue placeholder={placeholder} />

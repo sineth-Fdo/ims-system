@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DateRangeFilter, FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { SaleStatusBadge } from "@/components/sales/status-badges";
 import { PaymentStatusBadge } from "@/components/purchases/status-badges";
 import { requirePageUser } from "@/lib/auth/session";
@@ -30,6 +31,7 @@ export default async function SalesPage({ searchParams }: PageProps<"/sales">) {
   const parsed = saleListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : saleListQuery.parse({});
   const [result, localization] = await Promise.all([listSales(user, query), getSetting("localization")]);
+  keepPageInRange("/sales", params, result);
   const filtered = !!(query.q || query.status || query.payment || query.from || query.to || query.customerId || query.soldById);
   const periods = shopPeriods(localization.timezone);
   const money = (v: Parameters<typeof formatMoney>[0]) => formatMoney(v, localization.currency);

@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { PaymentStatusBadge, PurchaseStatusBadge } from "@/components/purchases/status-badges";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -27,6 +28,7 @@ export default async function PurchasesPage({ searchParams }: PageProps<"/purcha
   const parsed = purchaseListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : purchaseListQuery.parse({});
   const [result, localization] = await Promise.all([listPurchases(user, query), getSetting("localization")]);
+  keepPageInRange("/purchases", params, result);
   const canManage = can(user, "purchases.manage");
   const filtered = !!(query.q || query.status || query.payment || query.supplierId);
 

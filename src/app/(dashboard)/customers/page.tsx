@@ -7,6 +7,7 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { ActiveBadge } from "@/components/shared/status-badge";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { AddCustomerButton } from "@/components/parties/party-dialogs";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -23,6 +24,7 @@ export default async function CustomersPage({ searchParams }: PageProps<"/custom
   const parsed = partyListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : partyListQuery.parse({});
   const result = await listCustomers(user, query);
+  keepPageInRange("/customers", params, result);
 
   return (
     <>

@@ -154,7 +154,7 @@ export type CustomerStatementEntry = CustomerStatement["entries"][number];
 // ── Receivables ─────────────────────────────────────────────────────────────
 
 /** Open invoices of every customer, with the ageing bucket of each (days past due on `today`). */
-function openItemsSql(today: string, timeZone: string) {
+export function openItemsSql(today: string, timeZone: string) {
   return Prisma.sql`
     SELECT customer_id, due, due_date,
            CASE
@@ -228,7 +228,7 @@ export async function listReceivables(user: PermissionSubject, query: Receivable
              min(d.due_date) AS "oldestDueDate",
              ${bucketColumns}
       ${base}
-      ORDER BY coalesce(sum(d.due) FILTER (WHERE d.bucket <> 'current'), 0) DESC, sum(d.due) DESC, c.name
+      ORDER BY coalesce(sum(d.due) FILTER (WHERE d.bucket <> 'current'), 0) DESC, sum(d.due) DESC, c.name, c.id
       LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`,
     prisma.$queryRaw<{ total: number }[]>`SELECT count(*)::int AS total FROM (SELECT c.id ${base}) x`,
   ]);

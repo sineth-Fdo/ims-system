@@ -6,6 +6,7 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { ActiveBadge } from "@/components/shared/status-badge";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { AddBrandButton, BrandRowActions } from "@/components/catalog/brand-actions";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
@@ -21,6 +22,7 @@ export default async function BrandsPage({ searchParams }: PageProps<"/products/
   const parsed = brandListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : brandListQuery.parse({});
   const result = await listBrands(user, query);
+  keepPageInRange("/products/brands", params, result);
   const canManage = can(user, "products.manage");
 
   return (

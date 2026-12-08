@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { LinkPending } from "@/components/shared/link-pending";
 import { usePathname } from "next/navigation";
 import { WrenchIcon } from "lucide-react";
 import {
@@ -86,7 +87,9 @@ function NavGroups({ permissions }: { permissions: string[] }) {
     .sort((a, b) => b.length - a.length)[0];
 
   return NAV_GROUPS.map((group) => {
-    const items = group.items.filter((item) => !item.permission || allowed.has(item.permission));
+    const items = group.items.filter(
+      (item) => (!item.permission || allowed.has(item.permission)) && (!item.anyPermission || item.anyPermission.some((p) => allowed.has(p))),
+    );
     if (!items.length) return null;
     return (
       <SidebarGroup key={group.label}>
@@ -99,6 +102,7 @@ function NavGroups({ permissions }: { permissions: string[] }) {
                   <Link href={item.href}>
                     <item.icon />
                     <span>{item.title}</span>
+                    <LinkPending className="ml-auto text-muted-foreground group-data-[collapsible=icon]:hidden" />
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>

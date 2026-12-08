@@ -8,6 +8,7 @@ import { ProductStatusBadge } from "@/components/shared/status-badge";
 import { Thumbnail } from "@/components/shared/thumbnail";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { FITMENT_POSITION_LABELS } from "@/lib/catalog/constants";
@@ -39,6 +40,7 @@ export default async function FindPartsPage({ searchParams }: PageProps<"/vehicl
   const [modelVehicles, result] = query
     ? await Promise.all([listVehiclesForModel(user, query.modelId), findPartsForVehicle(user, query)])
     : [[], null];
+  if (result) keepPageInRange("/vehicles/find-parts", params, result);
   // Counter staff need to know at once whether the part is on the shelf.
   const stock = result && can(user, "inventory.view") ? await getStockByProduct(result.rows.map((r) => r.id)) : null;
 

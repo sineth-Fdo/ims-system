@@ -46,7 +46,7 @@ export async function listUsers(user: PermissionSubject, query: UserListQuery) {
     prisma.userProfile.findMany({
       where,
       select: userSelect,
-      orderBy: [{ isActive: "desc" }, { fullName: "asc" }],
+      orderBy: [{ isActive: "desc" }, { fullName: "asc" }, { id: "asc" }],
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
     }),

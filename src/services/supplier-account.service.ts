@@ -132,7 +132,7 @@ export async function listPayables(user: PermissionSubject, query: { page: numbe
              count(*)::int AS "openBills",
              min(d.due_date) AS "oldestDueDate"
       ${base}
-      ORDER BY coalesce(sum(d.due) FILTER (WHERE d.due_date < ${today}::date), 0) DESC, sum(d.due) DESC, s.name
+      ORDER BY coalesce(sum(d.due) FILTER (WHERE d.due_date < ${today}::date), 0) DESC, sum(d.due) DESC, s.name, s.id
       LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`,
     prisma.$queryRaw<{ total: number }[]>`SELECT count(*)::int AS total FROM (SELECT s.id ${base}) x`,
   ]);

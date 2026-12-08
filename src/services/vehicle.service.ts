@@ -115,6 +115,45 @@ export async function updateModel(ctx: ServiceContext, id: string, input: ModelI
   });
 }
 
+/**
+ * Delete a make the shop doesn't use (e.g. one of the starter makes). Its models go with it, but
+ * only while none of them has a vehicle: a make that vehicles (and so fitments) hang off is kept,
+ * and can be deactivated instead, so no product's fitment list ever loses a vehicle.
+ */
+export async function deleteMake(ctx: ServiceContext, id: string) {
+  requirePermission(ctx.user, "products.manage");
+  await prisma.$transaction(async (tx) => {
+    const make = await tx.vehicleMake.findUnique({ where: { id }, include: { models: { select: { id: true, name: true, _count: { select: { vehicles: true } } } } } });
+    if (!make) throw new NotFoundError("Make");
+    const vehicles = make.models.reduce((n, m) => n + m._count.vehicles, 0);
+    if (vehicles > 0) {
+      throw new BusinessRuleError("IN_USE", `${make.name} has ${vehicles} vehicle(s). Delete those vehicles first, or deactivate the make to hide it.`);
+    }
+    await tx.vehicleModel.deleteMany({ where: { makeId: id } });
+    await tx.vehicleMake.delete({ where: { id } });
+    await recordAudit(tx, ctx, {
+      action: "vehicle_make.deleted",
+      entityType: "VehicleMake",
+      entityId: id,
+      changes: { name: make.name, models: make.models.map((m) => m.name) },
+    });
+  });
+}
+
+/** Delete a model with no vehicles; one with vehicles can be deactivated instead. */
+export async function deleteModel(ctx: ServiceContext, id: string) {
+  requirePermission(ctx.user, "products.manage");
+  await prisma.$transaction(async (tx) => {
+    const model = await tx.vehicleModel.findUnique({ where: { id }, include: { make: { select: { name: true } }, _count: { select: { vehicles: true } } } });
+    if (!model) throw new NotFoundError("Model");
+    if (model._count.vehicles > 0) {
+      throw new BusinessRuleError("IN_USE", `${model.make.name} ${model.name} has ${model._count.vehicles} vehicle(s). Delete those vehicles first, or deactivate the model to hide it.`);
+    }
+    await tx.vehicleModel.delete({ where: { id } });
+    await recordAudit(tx, ctx, { action: "vehicle_model.deleted", entityType: "VehicleModel", entityId: id, changes: { make: model.make.name, name: model.name } });
+  });
+}
+
 // ── Engines ────────────────────────────────────────────────────────────────
 
 export async function listEngines(user: PermissionSubject) {
@@ -150,6 +189,20 @@ export async function updateEngine(ctx: ServiceContext, id: string, input: Engin
     const updated = await tx.vehicleEngine.update({ where: { id }, data: input });
     await recordAudit(tx, ctx, { action: "vehicle_engine.updated", entityType: "VehicleEngine", entityId: id, changes: diffChanges(before, updated) });
     return updated;
+  });
+}
+
+/** Delete an engine no vehicle uses. */
+export async function deleteEngine(ctx: ServiceContext, id: string) {
+  requirePermission(ctx.user, "products.manage");
+  await prisma.$transaction(async (tx) => {
+    const engine = await tx.vehicleEngine.findUnique({ where: { id }, include: { _count: { select: { vehicles: true } } } });
+    if (!engine) throw new NotFoundError("Engine");
+    if (engine._count.vehicles > 0) {
+      throw new BusinessRuleError("IN_USE", `Engine ${engine.code} is fitted to ${engine._count.vehicles} vehicle(s). Remove it from those vehicles first.`);
+    }
+    await tx.vehicleEngine.delete({ where: { id } });
+    await recordAudit(tx, ctx, { action: "vehicle_engine.deleted", entityType: "VehicleEngine", entityId: id, changes: { code: engine.code } });
   });
 }
 

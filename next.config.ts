@@ -18,6 +18,9 @@ const nextConfig: NextConfig = {
     agentFeedback: true,
   },
   cacheComponents: true,
+  // exceljs relies on Node streams and zip libraries: load it with Node's require on the server
+  // instead of bundling it (it is only used by the report export route).
+  serverExternalPackages: ["exceljs"],
   partialPrefetching: true,
   poweredByHeader: false,
   images: {

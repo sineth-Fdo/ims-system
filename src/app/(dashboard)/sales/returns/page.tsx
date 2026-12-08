@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DateRangeFilter, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateTime, shopPeriods } from "@/lib/dates";
@@ -24,6 +25,7 @@ export default async function SalesReturnsPage({ searchParams }: PageProps<"/sal
   const parsed = salesReturnListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : salesReturnListQuery.parse({});
   const [result, localization] = await Promise.all([listSalesReturns(user, query), getSetting("localization")]);
+  keepPageInRange("/sales/returns", params, result);
   const filtered = !!(query.q || query.customerId || query.from || query.to);
 
   return (

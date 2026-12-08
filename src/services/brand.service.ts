@@ -19,7 +19,7 @@ export async function listBrands(user: PermissionSubject, query: BrandListQuery)
   const [rows, total] = await Promise.all([
     prisma.brand.findMany({
       where,
-      orderBy: [{ isActive: "desc" }, { name: "asc" }],
+      orderBy: [{ isActive: "desc" }, { name: "asc" }, { id: "asc" }],
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
       select: { id: true, name: true, isActive: true, _count: { select: { products: true } } },

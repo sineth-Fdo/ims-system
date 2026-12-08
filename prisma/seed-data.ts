@@ -63,9 +63,13 @@ export async function seedReferenceData(prisma: PrismaClient) {
     await prisma.paymentMethod.upsert({ where: { code: m.code }, create: m, update: {} });
   }
 
-  // 5. Starter vehicle makes. Created only if missing; renamed or deactivated makes are left alone.
-  for (const name of STARTER_VEHICLE_MAKES) {
-    await prisma.vehicleMake.upsert({ where: { normalizedName: normalizeName(name) }, create: { name, normalizedName: normalizeName(name) }, update: {} });
+  // 5. Starter vehicle makes, only on a fresh install (no makes yet). After that the makes belong to
+  //    the shop: makes it renamed, deactivated or deleted stay that way when the seed runs again.
+  if ((await prisma.vehicleMake.count()) === 0) {
+    await prisma.vehicleMake.createMany({
+      data: STARTER_VEHICLE_MAKES.map((name) => ({ name, normalizedName: normalizeName(name) })),
+      skipDuplicates: true,
+    });
   }
 
   return { removedPermissions: removed.count };

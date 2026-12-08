@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DateRangeFilter, FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateOnly, shopPeriods } from "@/lib/dates";
@@ -26,6 +27,7 @@ export default async function CustomerPaymentsPage({ searchParams }: PageProps<"
   const parsed = customerPaymentListQuery.safeParse(params);
   const query = parsed.success ? parsed.data : customerPaymentListQuery.parse({});
   const [result, localization] = await Promise.all([listCustomerPayments(user, query), getSetting("localization")]);
+  keepPageInRange("/sales/payments", params, result);
   const filtered = !!(query.q || query.status || query.customerId || query.from || query.to);
 
   return (

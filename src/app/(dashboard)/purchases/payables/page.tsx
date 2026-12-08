@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { formatDateOnly } from "@/lib/dates";
@@ -24,6 +25,7 @@ export default async function PayablesPage({ searchParams }: PageProps<"/purchas
   const parsed = payablesQuery.safeParse(params);
   const query = parsed.success ? parsed.data : payablesQuery.parse({});
   const [result, summary, localization] = await Promise.all([listPayables(user, query), getPayablesSummary(user), getSetting("localization")]);
+  keepPageInRange("/purchases/payables", params, result);
   const canPay = can(user, "supplier_payments.manage");
 
   return (

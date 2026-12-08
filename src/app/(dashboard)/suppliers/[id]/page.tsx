@@ -11,6 +11,7 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DetailList } from "@/components/shared/detail-list";
 import { ActiveBadge } from "@/components/shared/status-badge";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { EditSupplierButton } from "@/components/parties/party-dialogs";
 import { OpeningBalanceButton } from "@/components/purchases/opening-balance-button";
 import { PaymentStatusBadge, PurchaseStatusBadge } from "@/components/purchases/status-badges";
@@ -50,6 +51,7 @@ export default async function SupplierPage({ params, searchParams }: PageProps<"
     canSeeAccount ? listSupplierLedger(user, id.data, ledgerQuery.success ? ledgerQuery.data : { page: 1, pageSize: 20 }) : Promise.resolve(null),
     canSeeAccount ? listPurchases(user, { page: 1, pageSize: 10, supplierId: id.data }) : Promise.resolve(null),
   ]);
+  if (ledger) keepPageInRange(`/suppliers/${id.data}`, { ...query, tab: "account" }, ledger);
   const requested = String(query.tab ?? "");
   const tab = (TABS as readonly string[]).includes(requested) && (requested === "details" || canSeeAccount) ? requested : "details";
   const tz = localization.timezone;

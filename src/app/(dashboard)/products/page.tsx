@@ -9,6 +9,7 @@ import { ProductStatusBadge } from "@/components/shared/status-badge";
 import { Thumbnail } from "@/components/shared/thumbnail";
 import { FilterSelect, SearchInput, Toolbar } from "@/components/data-table/toolbar";
 import { TablePagination } from "@/components/data-table/table-pagination";
+import { keepPageInRange } from "@/lib/pagination";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { categoryLabel } from "@/lib/catalog/format";
@@ -34,6 +35,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/product
     listCategoryOptions(user, query.categoryId),
     listBrandOptions(user, query.brandId),
   ]);
+  keepPageInRange("/products", params, result);
   const canManage = can(user, "products.manage");
   const showCost = can(user, "products.view_cost");
   const showStock = can(user, "inventory.view");

@@ -181,12 +181,29 @@ The five documents in `docs/`. No code changes.
 - The CHECK `refunded ≤ paid` on sales was dropped: a cheque bounced after a cash refund legitimately leaves refunded > paid.
 - Ledger types are explicit pairs (SALE / SALE_VOID, PAYMENT / PAYMENT_VOID, SALE_PAYMENT / SALE_VOID_REFUND, OPENING_BALANCE / OPENING_BALANCE_VOID, RETURN, REFUND) instead of a generic REVERSAL, so a statement line always says what happened.
 
-## Phase 7: Dashboard & reports
-- Dashboard cards and charts (all from queries; cost figures only for users with `reports.financial`).
-- Sales reports (daily/weekly/monthly/custom, by employee/product/customer/payment method).
-- Purchase reports, inventory reports (valuation, movement, damaged, slow-moving), financial reports (revenue, COGS, gross profit, receivables, payables).
-- Excel export (exceljs) and print/PDF views.
-- **Tests:** profit calculation with returns and WAC changes, timezone day boundaries, report totals match ledgers.
+## Phase 7: Dashboard & reports ✅ (completed 2026-12-09)
+
+**Delivered**
+- No migration: every report reads the existing tables and ledgers.
+- **One report definition** (`src/lib/reports/catalog.ts`) feeds the reports hub, the report pages, the printed pages and the Excel export, so a report's title, filters and permissions can't drift apart. Every report builds one `ReportDocument` (stats, chart, table, totals, notes) on the server; the screen, print and Excel show exactly that document.
+- **Sales reports**: summary by day / ISO week / month with the previous-period comparison and a net-sales chart; by product, category, brand, customer (walk-ins together; what each customer owes now), staff member (returns counted against the original seller) and payment method (till + customer payments − refunds).
+- **Purchase reports**: summary (received, returned to suppliers, paid, owed now), by supplier (bought, returned, paid, owed from the supplier ledger), by product (quantity and landed cost incl. the purchase-tax share, average landed cost).
+- **Stock reports**: valuation today or **on any past date** (rebuilt from the append-only stock ledger), movement per product and location (opening, purchased, sold, customer returns, supplier returns, adjusted, moved, closing), damaged stock, slow-moving stock (30–365 days without a sale).
+- **Financial reports** (`reports.financial`): profit (revenue, COGS, gross profit, margin, stock losses and gains), money in and out by payment method, balances (stock at cost, receivables and payables aged and **checked against their ledgers**, with the difference shown).
+- **Periods**: presets (today … last year) and custom dates, both inclusive, in the shop timezone; longer than 5 years is shortened (with a note); a grouping that would draw more than 400 bars is coarsened.
+- **Excel export** (`/api/reports/[group]/export`): a real .xlsx with numbers as numbers (money `#,##0.00`, percentages, dates), title block, summary, frozen filterable header repeated on every printed page, totals row and notes. Sorted as on screen. Rate-limited (30 per 5 minutes per user) and audited (`report.exported`). Text is always written as text, never as a formula (CSV/formula injection).
+- **Print / PDF**: A4 landscape print pages (shop, title, period, who printed it, stats, full table up to 2,000 rows, notes).
+- **Dashboard**: net sales of the last 30 days (chart with a table view), this month against the same days of last month, gross profit and margin this month (`reports.financial` only), top 5 products this month, money taken today by payment method, and a link to the reports. The dashboard calls the same queries as the reports, so they always agree.
+- **Loading states (whole app)**: a thin animated progress bar at the top during page changes (only after 120 ms, so fast pages don't flicker); shimmering skeletons shaped like each kind of page (lists, record pages, forms, the till, dashboard, reports hub, report) via `loading.tsx`; the dashboard figures and the report figures stream in behind their own skeletons (a report shows its skeleton again whenever filters, sort or page change, never old figures under new filters); spinners on links while their page loads (sidebar, report tabs, sort headers, pagination); "Exporting…" on the Excel button, with errors (rate limit, expired session) shown as a message instead of a broken download. Reduced-motion users get still skeletons.
+- Charts: accessible SVG column chart (keyboard and pointer tooltip, screen-reader summary, light and dark colours checked for contrast) and ranked bars; each has a table twin.
+- Tests: 403 in total (26 files). New: periods, presets, buckets, timezone bounds (incl. a DST day), sorting, totals, catalog access, the .xlsx package (unzipped and checked) and export layout (unit); **profit with returns and a changing average cost** (worked example), timezone day boundaries, **report totals = the sales, payment and ledger tables**, stock rebuilt from the ledger = today's levels, movement closing = levels, balances = ledgers, slow-moving, every report builds for the owner, access and cost stripping, dashboard = reports (integration).
+
+**Changes from the original plan**
+- Excel files are written with **exceljs** (`src/lib/xlsx.ts`, loaded as a server external package). Reports describe the sheet as plain typed rows (`reportToXlsx`); only `src/lib/xlsx.ts` talks to exceljs. Only writing is used: exceljs's reading code (and its `unzipper` advisory) never sees user uploads.
+- Charts are hand-written SVG (no chart library), so they follow the app's theme and accessibility rules and add no client bundle weight.
+- **Access** is two-part (RPT-07): a report needs `reports.operational` (or `reports.financial`) **and** the view permission of the module its figures come from; cost and profit columns inside operational reports are removed on the server without `reports.financial`.
+- **No net profit**: the system records no expenses yet, so the profit report stops at gross profit and shows stock losses separately (RPT-04).
+- Server-side PDF generation is not included: the print pages are saved as PDF from the browser.
 
 ## Phase 8: Hardening & production readiness
 - Permission audit of every route (an automated test enumerates the route handlers and checks that each one uses `withApi`).

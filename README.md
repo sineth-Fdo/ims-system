@@ -3,7 +3,7 @@
 Stock, purchasing, point of sale and customer credit for a vehicle spare parts shop.
 Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Prisma 7 · Supabase (Postgres, Auth, Storage).
 
-**Status:** Phases 1 (Foundation), 2 (Master data), 3 (Inventory foundation), 4 (Purchases), 5 (Sales & POS) and 6 (Customer credit) are complete. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+**Status:** Phases 1 (Foundation), 2 (Master data), 3 (Inventory foundation), 4 (Purchases), 5 (Sales & POS), 6 (Customer credit) and 7 (Dashboard & reports) are complete. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
 | Document | What's in it |
 |---|---|
