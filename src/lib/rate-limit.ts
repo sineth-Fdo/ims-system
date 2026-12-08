@@ -17,6 +17,8 @@ export const RATE_LIMITS = {
   imageUpload: { limit: 60, windowSeconds: 600 },
   /** Posted stock adjustments, per user. A stock count posts one adjustment for many lines. */
   stockAdjustment: { limit: 60, windowSeconds: 300 },
+  /** Purchase drafts, receipts, supplier payments and returns, per user. */
+  purchaseDocuments: { limit: 120, windowSeconds: 300 },
 } satisfies Record<string, RateLimitRule>;
 
 export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {

@@ -10,8 +10,8 @@ import { findLedgerMismatches } from "@/repositories/inventory.repository";
 
 /**
  * Reading stock (docs/DATABASE_DESIGN.md §3.6). Changing stock happens only in
- * stock-adjustment.service.ts (and, in later phases, purchases and sales) through the
- * inventory repository.
+ * stock-adjustment.service.ts, purchase.service.ts and purchase-return.service.ts (and, later,
+ * sales) through the inventory repository.
  *
  * Cost visibility: quantities are shown to everyone with inventory.view; average costs and
  * stock values only to users with products.view_cost. Everything here strips costs otherwise.
@@ -285,6 +285,8 @@ const movementSelect = {
   location: { select: { id: true, name: true } },
   createdBy: { select: { fullName: true } },
   stockAdjustmentItem: { select: { adjustment: { select: { id: true, adjustmentNumber: true, type: true } } } },
+  purchaseItem: { select: { purchase: { select: { id: true, purchaseNumber: true } } } },
+  purchaseReturnItem: { select: { purchaseReturn: { select: { id: true, returnNumber: true } } } },
 } satisfies Prisma.StockTransactionSelect;
 
 /** The stock ledger, newest first. With productId it is the product's stock card. */
@@ -314,12 +316,20 @@ export async function listMovements(user: PermissionSubject, query: MovementList
     prisma.stockTransaction.count({ where }),
   ]);
   return {
-    rows: rows.map(({ stockAdjustmentItem, ...r }) => ({
+    rows: rows.map(({ stockAdjustmentItem, purchaseItem, purchaseReturnItem, ...r }) => ({
       ...r,
       unitCost: showCost ? r.unitCost : null,
       totalCost: showCost ? r.totalCost : null,
       averageCostAfter: showCost ? r.averageCostAfter : null,
       adjustment: stockAdjustmentItem?.adjustment ?? null,
+      /** The document behind the movement, for a link. */
+      document: stockAdjustmentItem
+        ? { href: `/inventory/adjustments/${stockAdjustmentItem.adjustment.id}`, number: stockAdjustmentItem.adjustment.adjustmentNumber }
+        : purchaseItem
+          ? { href: `/purchases/${purchaseItem.purchase.id}`, number: purchaseItem.purchase.purchaseNumber }
+          : purchaseReturnItem
+            ? { href: `/purchases/returns/${purchaseReturnItem.purchaseReturn.id}`, number: purchaseReturnItem.purchaseReturn.returnNumber }
+            : null,
     })),
     total,
     page: query.page,
@@ -346,8 +356,21 @@ export type StockLookupRow = {
 };
 
 /** Products for the adjustment form: search by words, or load given ids. Archived products are excluded. */
-export async function lookupStockProducts(user: PermissionSubject, { q, ids }: { q?: string; ids: string[] }): Promise<StockLookupRow[]> {
+export async function lookupStockProducts(user: PermissionSubject, args: { q?: string; ids: string[] }): Promise<StockLookupRow[]> {
   requirePermission(user, "inventory.view");
+  return lookupProducts(user, args, "average");
+}
+
+/**
+ * Products for the purchase form. The suggested cost is the last purchase price (never the average
+ * cost), and only for users who may see costs.
+ */
+export async function lookupPurchaseProducts(user: PermissionSubject, args: { q?: string; ids: string[] }): Promise<StockLookupRow[]> {
+  requirePermission(user, "purchases.manage");
+  return lookupProducts(user, args, "purchase_price");
+}
+
+async function lookupProducts(user: PermissionSubject, { q, ids }: { q?: string; ids: string[] }, costSource: "average" | "purchase_price"): Promise<StockLookupRow[]> {
   if (!ids.length && !searchTokens(q).length) return [];
   const showCost = can(user, "products.view_cost");
   const { main, damaged } = await getStockLocations();
@@ -367,7 +390,7 @@ export async function lookupStockProducts(user: PermissionSubject, { q, ids }: {
      ORDER BY p.name, p.sku
      LIMIT ${ids.length ? ids.length : 20}`;
   return rows.map(({ mainAverageCost, purchasePrice, ...r }) => {
-    const suggested = mainAverageCost ?? purchasePrice;
+    const suggested = costSource === "average" ? (mainAverageCost ?? purchasePrice) : purchasePrice;
     return {
       ...r,
       mainQuantity: num(r.mainQuantity),

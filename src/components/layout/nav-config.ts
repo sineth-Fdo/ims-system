@@ -15,6 +15,10 @@ import {
   ClipboardListIcon,
   HistoryIcon,
   PackagePlusIcon,
+  ShoppingCartIcon,
+  WalletIcon,
+  Undo2Icon,
+  HandCoinsIcon,
   type LucideIcon,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions/keys";
@@ -49,6 +53,15 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "Adjustments", href: "/inventory/adjustments", icon: ClipboardListIcon, permission: "inventory.view" },
       { title: "Stock movements", href: "/inventory/movements", icon: HistoryIcon, permission: "inventory.view" },
       { title: "Opening stock", href: "/inventory/opening-stock", icon: PackagePlusIcon, permission: "inventory.adjust" },
+    ],
+  },
+  {
+    label: "Purchasing",
+    items: [
+      { title: "Purchases", href: "/purchases", icon: ShoppingCartIcon, permission: "purchases.view" },
+      { title: "Supplier payments", href: "/purchases/payments", icon: WalletIcon, permission: "purchases.view" },
+      { title: "Returns to suppliers", href: "/purchases/returns", icon: Undo2Icon, permission: "purchases.view" },
+      { title: "Owed to suppliers", href: "/purchases/payables", icon: HandCoinsIcon, permission: "purchases.view" },
     ],
   },
   {
@@ -90,4 +103,9 @@ export const SEGMENT_LABELS: Record<string, string> = {
   adjustments: "Adjustments",
   movements: "Stock movements",
   "opening-stock": "Opening stock",
+  purchases: "Purchases",
+  payments: "Supplier payments",
+  returns: "Returns",
+  return: "Return goods",
+  payables: "Owed to suppliers",
 };

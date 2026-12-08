@@ -8,6 +8,7 @@ import { requirePageUser } from "@/lib/auth/session";
 import { can, type PermissionKey } from "@/lib/permissions";
 import { getSetting } from "@/services/settings.service";
 import { getStockSummary } from "@/services/inventory.service";
+import { getPayablesSummary } from "@/services/supplier-account.service";
 import { formatMoney } from "@/lib/money";
 
 export const metadata: Metadata = { title: "Dashboard" };
@@ -24,28 +25,51 @@ export default async function DashboardPage() {
   await connection();
   const [user, shop] = await Promise.all([requirePageUser(), getSetting("shop.profile")]);
   const links = SETUP_LINKS.filter((l) => can(user, l.permission));
-  const [stock, localization] = can(user, "inventory.view") ? await Promise.all([getStockSummary(user), getSetting("localization")]) : [null, null];
+  const [stock, payables, localization] = await Promise.all([
+    can(user, "inventory.view") ? getStockSummary(user) : null,
+    can(user, "purchases.view") ? getPayablesSummary(user) : null,
+    getSetting("localization"),
+  ]);
   const stockCards = stock
     ? [
         { label: "Out of stock", value: String(stock.outOfStock), href: "/inventory?stock=out", hint: "Active products with none on the shop floor" },
         { label: "Low stock", value: String(stock.lowStock), href: "/inventory?stock=low", hint: "At or below the reorder level" },
-        ...(stock.sellableValue !== null && localization
+        ...(stock.sellableValue !== null
           ? [{ label: "Stock value", value: formatMoney(stock.sellableValue, localization.currency), href: "/inventory?sort=value_desc", hint: "Shop floor, at average cost" }]
           : []),
       ]
     : [];
+  const payableCards = payables
+    ? [
+        {
+          label: "Owed to suppliers",
+          value: formatMoney(payables.owed, localization.currency),
+          href: "/purchases/payables",
+          hint: `${payables.suppliers} suppliers · ${payables.drafts} purchases not yet received`,
+          alert: false,
+        },
+        {
+          label: "Overdue to suppliers",
+          value: formatMoney(payables.overdue, localization.currency),
+          href: "/purchases/payables?overdue=1",
+          hint: `${payables.overdueSuppliers} suppliers past a due date`,
+          alert: Number(payables.overdue) > 0,
+        },
+      ]
+    : [];
+  const cards = [...stockCards.map((c) => ({ ...c, alert: false })), ...payableCards];
 
   return (
     <>
       <PageHeader title={`Welcome, ${user.fullName.split(" ")[0]}`} description={`${shop.name} · signed in as ${user.roleName}`} />
-      {stockCards.length > 0 && (
+      {cards.length > 0 && (
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {stockCards.map((c) => (
+          {cards.map((c) => (
             <Link key={c.label} href={c.href} className="rounded-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
               <Card className="h-full transition-colors hover:bg-muted/50">
                 <CardHeader>
                   <CardDescription>{c.label}</CardDescription>
-                  <CardTitle className="text-2xl tabular-nums">{c.value}</CardTitle>
+                  <CardTitle className={`text-2xl tabular-nums ${c.alert ? "text-destructive" : ""}`}>{c.value}</CardTitle>
                   <p className="text-xs text-muted-foreground">{c.hint}</p>
                 </CardHeader>
               </Card>

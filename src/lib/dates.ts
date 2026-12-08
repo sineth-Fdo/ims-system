@@ -76,3 +76,45 @@ export function formatDateTime(date: Date | string, timeZone = DEFAULT_TIMEZONE)
 export function formatDate(date: Date | string, timeZone = DEFAULT_TIMEZONE): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "medium" }).format(new Date(date));
 }
+
+// ── Calendar dates (no time of day) ─────────────────────────────────────────
+// Invoice dates, due dates and payment dates are stored as Postgres `date`. Prisma returns them
+// as a Date at 00:00 UTC, so they are formatted and compared in UTC, never in the shop timezone.
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** True for a real calendar date written as YYYY-MM-DD (2026-02-30 is not). */
+export function isDateOnly(value: string): boolean {
+  const m = DATE_ONLY.exec(value);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
+
+/** "2026-12-08" → the Date Prisma uses for a `date` column. */
+export function parseDateOnly(value: string): Date {
+  if (!isDateOnly(value)) throw new Error(`Not a date: ${value}`);
+  return new Date(`${value}T00:00:00.000Z`);
+}
+
+/** A `date` column value (or YYYY-MM-DD) → "2026-12-08". */
+export function toDateOnly(value: Date | string): string {
+  return typeof value === "string" ? value.slice(0, 10) : value.toISOString().slice(0, 10);
+}
+
+/** Today's date in the shop's timezone, as YYYY-MM-DD. */
+export function localDateString(at: Date = new Date(), timeZone = DEFAULT_TIMEZONE): string {
+  const p = partsInZone(at, timeZone);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+export function addDays(date: string, days: number): string {
+  const d = parseDateOnly(date);
+  d.setUTCDate(d.getUTCDate() + days);
+  return toDateOnly(d);
+}
+
+/** "8 Dec 2026" for a `date` column value. */
+export function formatDateOnly(value: Date | string): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "medium" }).format(parseDateOnly(toDateOnly(value)));
+}

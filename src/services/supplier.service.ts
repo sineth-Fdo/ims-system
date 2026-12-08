@@ -71,3 +71,18 @@ export async function updateSupplier(ctx: ServiceContext, id: string, input: Sup
     return updated;
   });
 }
+
+/**
+ * Suppliers to choose from on purchase and payment forms (anyone who can see purchases). Active ones,
+ * plus `includeId` so an edited purchase still shows a supplier deactivated since.
+ */
+export async function listSupplierOptions(user: PermissionSubject, opts: { includeId?: string } = {}) {
+  requirePermission(user, "purchases.view");
+  return prisma.supplier.findMany({
+    where: opts.includeId ? { OR: [{ isActive: true }, { id: opts.includeId }] } : { isActive: true },
+    select: { id: true, code: true, name: true, paymentTermsDays: true, isActive: true },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+    take: 2000,
+  });
+}
+export type SupplierOption = Awaited<ReturnType<typeof listSupplierOptions>>[number];

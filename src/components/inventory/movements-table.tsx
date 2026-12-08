@@ -50,10 +50,10 @@ export function MovementsTable({
                 )}
                 <TableCell>
                   <Badge variant={negative ? "secondary" : "outline"}>{MOVEMENT_TYPE_LABELS[m.type] ?? m.type}</Badge>
-                  {m.adjustment && (
+                  {m.document && (
                     <div className="mt-1 text-xs">
-                      <Link href={`/inventory/adjustments/${m.adjustment.id}`} className="font-mono text-muted-foreground hover:underline">
-                        {m.adjustment.adjustmentNumber}
+                      <Link href={m.document.href} className="font-mono text-muted-foreground hover:underline">
+                        {m.document.number}
                       </Link>
                     </div>
                   )}

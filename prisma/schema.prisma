@@ -49,6 +49,16 @@ model UserProfile {
   stockTransactions StockTransaction[]
   stockAdjustments  StockAdjustment[]
 
+  purchasesCreated        Purchase[]               @relation("PurchaseCreatedBy")
+  purchasesReceived       Purchase[]               @relation("PurchaseReceivedBy")
+  purchasesCancelled      Purchase[]               @relation("PurchaseCancelledBy")
+  supplierPaymentsCreated SupplierPayment[]        @relation("SupplierPaymentCreatedBy")
+  supplierPaymentsVoided  SupplierPayment[]        @relation("SupplierPaymentVoidedBy")
+  purchaseReturnsCreated  PurchaseReturn[]
+  openingBalancesCreated  SupplierOpeningBalance[] @relation("OpeningBalanceCreatedBy")
+  openingBalancesVoided   SupplierOpeningBalance[] @relation("OpeningBalanceVoidedBy")
+  supplierLedgerEntries   SupplierLedgerEntry[]
+
   @@index([roleId])
   @@map("user_profile")
 }
@@ -109,6 +119,7 @@ model Branch {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   locations InventoryLocation[]
+  purchases Purchase[]
 
   @@map("branch")
 }
@@ -137,6 +148,8 @@ model InventoryLocation {
   stockTransactions StockTransaction[]
   adjustmentsFrom   StockAdjustment[]  @relation("AdjustmentLocation")
   adjustmentsTo     StockAdjustment[]  @relation("AdjustmentToLocation")
+  purchases         Purchase[]
+  purchaseReturns   PurchaseReturn[]
 
   @@unique([branchId, code])
   @@map("inventory_location")
@@ -163,6 +176,9 @@ model PaymentMethod {
   sortOrder Int               @default(0) @map("sort_order")
   createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  supplierPayments SupplierPayment[]
+  purchaseRefunds  PurchaseReturn[]
 
   @@map("payment_method")
 }
@@ -323,9 +339,11 @@ model Product {
   images      ProductImage[]
   fitments    VehicleCompatibility[]
 
-  inventoryLevels   InventoryLevel[]
-  stockTransactions StockTransaction[]
-  adjustmentItems   StockAdjustmentItem[]
+  inventoryLevels     InventoryLevel[]
+  stockTransactions   StockTransaction[]
+  adjustmentItems     StockAdjustmentItem[]
+  purchaseItems       PurchaseItem[]
+  purchaseReturnItems PurchaseReturnItem[]
 
   /// The same part number twice for one brand is a duplicate. NULL brand or number never clash.
   @@unique([brandId, mpnNormalized])
@@ -525,6 +543,12 @@ model Supplier {
 
   createdBy UserProfile? @relation(fields: [createdById], references: [id], onDelete: Restrict)
 
+  purchases       Purchase[]
+  payments        SupplierPayment[]
+  purchaseReturns PurchaseReturn[]
+  openingBalances SupplierOpeningBalance[]
+  ledgerEntries   SupplierLedgerEntry[]
+
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "supplier_name_trgm_idx")
   @@map("supplier")
 }
@@ -609,8 +633,10 @@ model StockTransaction {
   totalCost             Decimal              @map("total_cost") @db.Decimal(14, 2)
   averageCostAfter      Decimal              @map("average_cost_after") @db.Decimal(14, 4)
   /// Source document line. Exactly one source column is set (CHECK); later phases add
-  /// purchase, sale and return lines.
+  /// sale and customer-return lines.
   stockAdjustmentItemId String?              @map("stock_adjustment_item_id") @db.Uuid
+  purchaseItemId        String?              @map("purchase_item_id") @db.Uuid
+  purchaseReturnItemId  String?              @map("purchase_return_item_id") @db.Uuid
   reversalOfId          BigInt?              @map("reversal_of_id")
   reason                String?
   createdById           String               @map("created_by_id") @db.Uuid
@@ -619,6 +645,8 @@ model StockTransaction {
   product             Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
   location            InventoryLocation    @relation(fields: [locationId], references: [id], onDelete: Restrict)
   stockAdjustmentItem StockAdjustmentItem? @relation(fields: [stockAdjustmentItemId], references: [id], onDelete: Restrict)
+  purchaseItem        PurchaseItem?        @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  purchaseReturnItem  PurchaseReturnItem?  @relation(fields: [purchaseReturnItemId], references: [id], onDelete: Restrict)
   reversalOf          StockTransaction?    @relation("StockReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversals           StockTransaction[]   @relation("StockReversal")
   createdBy           UserProfile          @relation(fields: [createdById], references: [id], onDelete: Restrict)
@@ -628,6 +656,8 @@ model StockTransaction {
   @@index([type, createdAt])
   @@index([createdAt])
   @@index([stockAdjustmentItemId])
+  @@index([purchaseItemId])
+  @@index([purchaseReturnItemId])
   @@map("stock_transaction")
 }
 
@@ -693,4 +723,309 @@ model StockAdjustmentItem {
   @@unique([adjustmentId, productId])
   @@index([productId])
   @@map("stock_adjustment_item")
+}
+
+// ───────────────────────────── Purchases & supplier account ─────────────────────────────
+// docs/DATABASE_DESIGN.md §3.7, BUSINESS_RULES PUR-01..12 and RET-05..07.
+// Money a supplier is owed lives in SupplierLedgerEntry (append-only); the paid / returned /
+// refunded amounts on Purchase and SupplierOpeningBalance are running totals of the same
+// documents, kept in the same transaction so lists can show what is due without summing.
+
+enum PurchaseStatus {
+  /// Being entered. Can be edited freely; affects neither stock nor what the supplier is owed.
+  DRAFT
+  /// Goods received: stock is in and the supplier is owed the grand total. Never edited again.
+  RECEIVED
+  /// A draft that was abandoned. Kept for the record.
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+/// A supplier invoice / goods-received note (PO-…).
+model Purchase {
+  id                    String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purchaseNumber        String         @unique @map("purchase_number")
+  supplierId            String         @map("supplier_id") @db.Uuid
+  branchId              String         @map("branch_id") @db.Uuid
+  /// Where the goods are received (the branch's sellable location).
+  locationId            String         @map("location_id") @db.Uuid
+  /// The supplier's own bill number. One supplier can't have the same number twice (service rule, PUR-06).
+  supplierInvoiceNumber String?        @map("supplier_invoice_number")
+  supplierInvoiceDate   DateTime?      @map("supplier_invoice_date") @db.Date
+  /// When payment is due. If left empty, set on receipt from the supplier's payment terms.
+  dueDate               DateTime?      @map("due_date") @db.Date
+  status                PurchaseStatus @default(DRAFT)
+  /// Σ line totals (each line after its own discount).
+  subtotal              Decimal        @db.Decimal(14, 2)
+  /// Invoice-level discount, shared across the lines by value.
+  discountAmount        Decimal        @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  chargesTotal          Decimal        @default(0) @map("charges_total") @db.Decimal(14, 2)
+  /// Tax on the supplier's bill. The shop isn't VAT-registered, so it is part of the cost.
+  taxAmount             Decimal        @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  /// subtotal − discount + charges + tax: what the supplier is owed on receipt.
+  grandTotal            Decimal        @map("grand_total") @db.Decimal(14, 2)
+  /// Σ allocations of posted (not voided) payments.
+  paidAmount            Decimal        @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  /// Σ value of goods returned to the supplier.
+  returnedAmount        Decimal        @default(0) @map("returned_amount") @db.Decimal(14, 2)
+  /// Money the supplier paid back for returns of goods that were already paid for.
+  refundedAmount        Decimal        @default(0) @map("refunded_amount") @db.Decimal(14, 2)
+  /// Derived (PUR-07) from the amounts above; stored for filtering.
+  paymentStatus         PaymentStatus  @default(UNPAID) @map("payment_status")
+  notes                 String?
+  /// Sent by the "new purchase" form; a repeated submit returns the draft already created.
+  idempotencyKey        String         @unique @map("idempotency_key") @db.Uuid
+  createdById           String         @map("created_by_id") @db.Uuid
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  receivedAt            DateTime?      @map("received_at") @db.Timestamptz(6)
+  receivedById          String?        @map("received_by_id") @db.Uuid
+  cancelledAt           DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  cancelledById         String?        @map("cancelled_by_id") @db.Uuid
+  cancelReason          String?        @map("cancel_reason")
+
+  supplier    Supplier          @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  branch      Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  location    InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  createdBy   UserProfile       @relation("PurchaseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  receivedBy  UserProfile?      @relation("PurchaseReceivedBy", fields: [receivedById], references: [id], onDelete: Restrict)
+  cancelledBy UserProfile?      @relation("PurchaseCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+
+  items         PurchaseItem[]
+  charges       PurchaseCharge[]
+  allocations   SupplierPaymentAllocation[]
+  returns       PurchaseReturn[]
+  ledgerEntries SupplierLedgerEntry[]
+
+  @@index([supplierId, createdAt])
+  @@index([status, receivedAt])
+  @@index([supplierId, status, paymentStatus])
+  @@index([createdAt])
+  @@map("purchase")
+}
+
+model PurchaseItem {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purchaseId     String  @map("purchase_id") @db.Uuid
+  productId      String  @map("product_id") @db.Uuid
+  quantity       Decimal @db.Decimal(12, 3)
+  /// Supplier's price per unit, before discounts.
+  unitCost       Decimal @map("unit_cost") @db.Decimal(14, 4)
+  /// Discount on this line (an amount, not a percentage).
+  discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  /// round(quantity × unitCost, 2) − discountAmount.
+  lineTotal      Decimal @map("line_total") @db.Decimal(14, 2)
+  /// This line's share of the grand total (charges, tax and invoice discount allocated by line
+  /// value, PUR-04). The landed totals of a purchase add up to its grand total exactly.
+  landedTotal    Decimal @map("landed_total") @db.Decimal(14, 2)
+  /// landedTotal / quantity: the cost per unit that goes into the weighted average.
+  landedUnitCost Decimal @map("landed_unit_cost") @db.Decimal(14, 4)
+  sortOrder      Int     @default(0) @map("sort_order")
+
+  purchase          Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product           Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
+  returnItems       PurchaseReturnItem[]
+  stockTransactions StockTransaction[]
+
+  @@unique([purchaseId, productId])
+  @@index([productId])
+  @@map("purchase_item")
+}
+
+/// Transport, handling and other costs on the supplier's bill. Added into the landed cost.
+model PurchaseCharge {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purchaseId  String  @map("purchase_id") @db.Uuid
+  description String
+  amount      Decimal @db.Decimal(14, 2)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseId])
+  @@map("purchase_charge")
+}
+
+/// What the shop already owed a supplier when it started using the system. One active entry per
+/// supplier; it can be voided (and re-entered) only while nothing has been paid against it.
+model SupplierOpeningBalance {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId  String    @map("supplier_id") @db.Uuid
+  amount      Decimal   @db.Decimal(14, 2)
+  asOfDate    DateTime  @map("as_of_date") @db.Date
+  paidAmount  Decimal   @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  notes       String?
+  createdById String    @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt    DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidedById  String?   @map("voided_by_id") @db.Uuid
+  voidReason  String?   @map("void_reason")
+
+  supplier      Supplier                    @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile                 @relation("OpeningBalanceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy      UserProfile?                @relation("OpeningBalanceVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations   SupplierPaymentAllocation[]
+  ledgerEntries SupplierLedgerEntry[]
+
+  @@index([supplierId])
+  @@map("supplier_opening_balance")
+}
+
+enum SupplierPaymentStatus {
+  POSTED
+  VOIDED
+}
+
+/// Money paid to a supplier (SP-…). Never deleted: a mistake is voided, which reverses it (PUR-08).
+model SupplierPayment {
+  id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentNumber   String                @unique @map("payment_number")
+  supplierId      String                @map("supplier_id") @db.Uuid
+  amount          Decimal               @db.Decimal(14, 2)
+  paymentMethodId String                @map("payment_method_id") @db.Uuid
+  /// The day the money was paid (may be earlier than when it was entered).
+  paidOn          DateTime              @map("paid_on") @db.Date
+  /// Cheque or bank transfer number.
+  reference       String?
+  notes           String?
+  status          SupplierPaymentStatus @default(POSTED)
+  idempotencyKey  String                @unique @map("idempotency_key") @db.Uuid
+  createdById     String                @map("created_by_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  voidedAt        DateTime?             @map("voided_at") @db.Timestamptz(6)
+  voidedById      String?               @map("voided_by_id") @db.Uuid
+  voidReason      String?               @map("void_reason")
+
+  supplier      Supplier                    @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  paymentMethod PaymentMethod               @relation(fields: [paymentMethodId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile                 @relation("SupplierPaymentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy      UserProfile?                @relation("SupplierPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  allocations   SupplierPaymentAllocation[]
+  ledgerEntries SupplierLedgerEntry[]
+
+  @@index([supplierId, createdAt])
+  @@index([createdAt])
+  @@map("supplier_payment")
+}
+
+/// Which purchases (or the opening balance) a payment paid. Exactly one target (CHECK). Append-only.
+model SupplierPaymentAllocation {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId        String  @map("payment_id") @db.Uuid
+  purchaseId       String? @map("purchase_id") @db.Uuid
+  openingBalanceId String? @map("opening_balance_id") @db.Uuid
+  amount           Decimal @db.Decimal(14, 2)
+
+  payment        SupplierPayment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  purchase       Purchase?               @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  openingBalance SupplierOpeningBalance? @relation(fields: [openingBalanceId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([purchaseId])
+  @@index([openingBalanceId])
+  @@map("supplier_payment_allocation")
+}
+
+/// Goods sent back to the supplier (PR-…). Append-only (RET-05, RET-06).
+model PurchaseReturn {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  returnNumber    String   @unique @map("return_number")
+  purchaseId      String   @map("purchase_id") @db.Uuid
+  supplierId      String   @map("supplier_id") @db.Uuid
+  /// Where the goods were taken from: the sellable or the damaged location.
+  locationId      String   @map("location_id") @db.Uuid
+  reason          String
+  notes           String?
+  /// Value of the goods returned, at their original landed cost.
+  totalAmount     Decimal  @map("total_amount") @db.Decimal(14, 2)
+  /// Part of the value that reduced what was still owed on the purchase.
+  creditAmount    Decimal  @map("credit_amount") @db.Decimal(14, 2)
+  /// Part the supplier paid back (the goods had already been paid for).
+  refundAmount    Decimal  @map("refund_amount") @db.Decimal(14, 2)
+  refundMethodId  String?  @map("refund_method_id") @db.Uuid
+  refundReference String?  @map("refund_reference")
+  idempotencyKey  String   @unique @map("idempotency_key") @db.Uuid
+  createdById     String   @map("created_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  purchase      Purchase              @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  supplier      Supplier              @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  location      InventoryLocation     @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  refundMethod  PaymentMethod?        @relation(fields: [refundMethodId], references: [id], onDelete: Restrict)
+  createdBy     UserProfile           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items         PurchaseReturnItem[]
+  ledgerEntries SupplierLedgerEntry[]
+
+  @@index([purchaseId])
+  @@index([supplierId, createdAt])
+  @@index([createdAt])
+  @@map("purchase_return")
+}
+
+model PurchaseReturnItem {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  returnId       String  @map("return_id") @db.Uuid
+  purchaseItemId String  @map("purchase_item_id") @db.Uuid
+  productId      String  @map("product_id") @db.Uuid
+  quantity       Decimal @db.Decimal(12, 3)
+  /// The purchase line's landed unit cost: the stock leaves at what it came in at.
+  unitCost       Decimal @map("unit_cost") @db.Decimal(14, 4)
+  lineTotal      Decimal @map("line_total") @db.Decimal(14, 2)
+
+  purchaseReturn    PurchaseReturn     @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  purchaseItem      PurchaseItem       @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  stockTransactions StockTransaction[]
+
+  @@unique([returnId, purchaseItemId])
+  @@index([purchaseItemId])
+  @@index([productId])
+  @@map("purchase_return_item")
+}
+
+enum SupplierLedgerType {
+  OPENING_BALANCE
+  OPENING_BALANCE_VOID
+  PURCHASE
+  PAYMENT
+  PAYMENT_VOID
+  RETURN
+  REFUND
+}
+
+/// The supplier account: one row per change in what the shop owes. Append-only (trigger).
+/// amount is signed: + the shop owes more, − it owes less. Balance = Σ amount.
+model SupplierLedgerEntry {
+  id                BigInt             @id @default(autoincrement())
+  supplierId        String             @map("supplier_id") @db.Uuid
+  type              SupplierLedgerType
+  amount            Decimal            @db.Decimal(14, 2)
+  /// Exactly one source document (CHECK).
+  purchaseId        String?            @map("purchase_id") @db.Uuid
+  supplierPaymentId String?            @map("supplier_payment_id") @db.Uuid
+  purchaseReturnId  String?            @map("purchase_return_id") @db.Uuid
+  openingBalanceId  String?            @map("opening_balance_id") @db.Uuid
+  description       String
+  createdById       String             @map("created_by_id") @db.Uuid
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  supplier       Supplier                @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  purchase       Purchase?               @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  payment        SupplierPayment?        @relation(fields: [supplierPaymentId], references: [id], onDelete: Restrict)
+  purchaseReturn PurchaseReturn?         @relation(fields: [purchaseReturnId], references: [id], onDelete: Restrict)
+  openingBalance SupplierOpeningBalance? @relation(fields: [openingBalanceId], references: [id], onDelete: Restrict)
+  createdBy      UserProfile             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([supplierId, id])
+  @@index([purchaseId])
+  @@index([supplierPaymentId])
+  @@index([purchaseReturnId])
+  @@index([openingBalanceId])
+  @@index([createdAt])
+  @@map("supplier_ledger_entry")
 }

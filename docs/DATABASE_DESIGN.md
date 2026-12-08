@@ -160,20 +160,28 @@ Indexes: (`productId`, `createdAt`), (`locationId`, `createdAt`), (`type`, `crea
 **Damaged stock** is a **move** from `MAIN` to `DAMAGED` (`DAMAGE_OUT` + `DAMAGE_IN`), so it is excluded from sellable stock while still being tracked and valued. From there it is either returned to the supplier (purchase return from the DAMAGED location) or written off (`WRITE_OFF`, which counts as a loss in reports).
 
 ### 3.7 Purchases & supplier side
-**Purchase.** `purchaseNumber` (unique), `supplierId`, `branchId`, `locationId`, `supplierInvoiceNumber?`, `supplierInvoiceDate?`, `status` `DRAFT | RECEIVED | CANCELLED`, `subtotal`, `discountTotal`, `chargesTotal`, `taxTotal`, `grandTotal`, `paymentStatus` `UNPAID | PARTIALLY_PAID | PAID`, `dueDate?`, `notes?`, `idempotencyKey` (unique), `receivedAt?`, `receivedById?`, `cancelledAt?`, `cancelledById?`, `cancelReason?`, `createdById`, timestamps.
-Unique(`supplierId`, `supplierInvoiceNumber`) where not null, so the same supplier bill cannot be entered twice.
+*As built in Phase 4.* Money is numeric(14,2); unit costs numeric(14,4); quantities numeric(12,3). Dates that are calendar days (invoice date, due date, payment date, opening balance date) are `date` columns.
 
-**PurchaseItem.** `purchaseId`, `productId`, `quantity`, `unitCost`, `discountAmount`, `lineTotal`, `landedUnitCost` (unit cost after the share of charges and discounts; this is what feeds WAC).
-**PurchaseCharge.** `purchaseId`, `description` (transport, handling…), `amount`.
+**Purchase.** `purchaseNumber` (unique), `supplierId`, `branchId`, `locationId` (where stock goes: MAIN), `supplierInvoiceNumber?`, `supplierInvoiceDate?`, `dueDate?`, `status` `DRAFT | RECEIVED | CANCELLED`, `subtotal`, `discountAmount`, `chargesTotal`, `taxAmount`, `grandTotal`, `paidAmount`, `returnedAmount`, `refundedAmount`, `paymentStatus` `UNPAID | PARTIALLY_PAID | PAID`, `notes?`, `idempotencyKey` (unique), `receivedAt?` / `receivedById?`, `cancelledAt?` / `cancelledById?` / `cancelReason?`, `createdById`, timestamps.
+The paid / returned / refunded running totals are kept on the purchase (in the same transaction as each payment or return) so lists and the overdue query don't need to sum allocations. CHECKs tie them together: `grand_total = subtotal − discount + charges + tax`, `returned ≤ grand total`, **amount still owed ≥ 0** (no overpayment), money only on received purchases, and `payment_status` must equal the status derived from the amounts (BUSINESS_RULES PUR-07).
+Supplier invoice uniqueness (PUR-06) is checked in the service under an advisory lock per (supplier, invoice number), case-insensitively; cancelled purchases are ignored, so it is not a unique index.
 
-**SupplierPayment.** `paymentNumber` (unique), `supplierId`, `amount`, `paymentMethodId`, `paidAt`, `reference?`, `notes?`, `status` `POSTED | VOIDED`, `idempotencyKey`, `createdById`.
-**SupplierPaymentAllocation.** `supplierPaymentId`, `purchaseId`, `amount`. This is the requirement's "PurchasePayment". A payment made while entering a purchase is a SupplierPayment allocated to that purchase. One model covers both paying on the spot and paying later.
+**PurchaseItem.** `purchaseId`, `productId` (unique per purchase), `quantity` (> 0), `unitCost`, `discountAmount`, `lineTotal` (CHECK = round(qty × unit cost, 2) − discount), `landedTotal`, `landedUnitCost` (landed total / qty, 4 dp; this is what feeds WAC), `sortOrder`.
+**PurchaseCharge.** `purchaseId`, `description` (transport, handling…), `amount` (> 0), `sortOrder`.
+Lines and charges cascade from the purchase and can be changed only while it is a draft (trigger).
 
-**PurchaseReturn.** `returnNumber`, `purchaseId`, `supplierId`, `locationId` (MAIN or DAMAGED), `reason`, `totalAmount`, `settlement` `CREDIT_NOTE | REFUND`, `createdById`, `createdAt`.
-**PurchaseReturnItem.** `purchaseReturnId`, `purchaseItemId`, `productId`, `quantity`, `unitCost` (the original landed cost), `lineTotal`.
+**SupplierOpeningBalance** *(added in Phase 4)*. `supplierId`, `amount` (> 0), `asOfDate`, `paidAmount` (≤ amount), `notes?`, `createdById`, `voidedAt?` / `voidedById?` / `voidReason?`. At most one active per supplier (service, under the supplier lock).
 
-**SupplierLedgerEntry** (append-only). `supplierId`, `type` `PURCHASE | PAYMENT | RETURN | REFUND | ADJUSTMENT | REVERSAL`, `amount` (signed: + means the shop owes more), FK to the source document, `description`, `createdById`, `createdAt`.
-Supplier balance = `SUM(amount)`.
+**SupplierPayment.** `paymentNumber` (unique), `supplierId`, `amount` (> 0), `paymentMethodId`, `paidOn` (date), `reference?`, `notes?`, `status` `POSTED | VOIDED`, `idempotencyKey` (unique, optional: payments made at receipt don't have one), `createdById`, `voidedAt?` / `voidedById?` / `voidReason?`.
+**SupplierPaymentAllocation.** `paymentId`, exactly one of `purchaseId?` / `openingBalanceId?` (CHECK), `amount` (> 0). Append-only: a void leaves the allocations in place and reverses the bills' paid amounts. This is the requirement's "PurchasePayment". A payment made while receiving is a SupplierPayment allocated to that purchase.
+
+**PurchaseReturn.** `returnNumber` (unique), `purchaseId`, `supplierId`, `locationId` (MAIN or DAMAGED), `reason`, `notes?`, `totalAmount` = `creditAmount` (taken off what is owed) + `refundAmount` (paid back by the supplier), `refundMethodId?` / `refundReference?` (required when refund > 0; CHECK), `idempotencyKey` (unique), `createdById`, `createdAt`.
+**PurchaseReturnItem.** `returnId`, `purchaseItemId` (unique per return), `productId`, `quantity`, `unitCost` (the original landed cost), `lineTotal`.
+
+**SupplierLedgerEntry** (append-only, bigint id). `supplierId`, `type` `OPENING_BALANCE | OPENING_BALANCE_VOID | PURCHASE | PAYMENT | PAYMENT_VOID | RETURN | REFUND`, `amount` (signed: + means the shop owes more; the sign per type is a CHECK), exactly one source FK matching the type (`purchaseId?`, `supplierPaymentId?`, `purchaseReturnId?`, `openingBalanceId?`), `description`, `createdById`, `createdAt`.
+Supplier balance = `SUM(amount)`. The reconciliation `findSupplierBalanceMismatches` checks it equals Σ amount still owed on every received purchase and active opening balance.
+
+Lock order in every purchase-side transaction: supplier row (`FOR UPDATE`) → purchase (`FOR UPDATE`) → products (`FOR SHARE`, id order) → inventory levels (product id order).
 
 ### 3.8 Sales
 **Sale.** `invoiceNumber` (unique), `branchId`, `locationId`, `customerId?`, `walkInName?`, `walkInPhone?`, `status` `COMPLETED | VOIDED`, `subtotal`, `discountTotal`, `taxTotal`, `grandTotal`, `costTotal` (COGS snapshot), `paymentStatus`, `dueDate?`, `currencyCode`, `notes?`, `idempotencyKey` (unique), `soldById`, `soldAt`, `voidedAt?`, `voidedById?`, `voidReason?`.
@@ -218,7 +226,8 @@ Historical prices and costs never change when product prices change later.
 
 1. `inventory_level.quantity >= 0`. Negative stock is impossible even if a service has a bug.
 2. Unique SKU, barcode, every document number, every `idempotencyKey`, and (supplier, supplier invoice number).
-3. Trigger `forbid_update_delete()` on `stock_transaction`, `stock_adjustment`, `stock_adjustment_item`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1; stock tables: Phase 3. The ledger tables get the trigger in their phases.)*
+3. Trigger `forbid_update_delete()` on `stock_transaction`, `stock_adjustment`, `stock_adjustment_item`, `customer_ledger_entry`, `supplier_ledger_entry` and `audit_log` (UPDATE, DELETE and TRUNCATE). Corrections are always new reversal rows. *(audit_log: Phase 1; stock tables: Phase 3; `supplier_ledger_entry`, `supplier_payment_allocation`, `purchase_return`, `purchase_return_item`: Phase 4. `customer_ledger_entry` gets it in Phase 6.)*
+3b. Guard triggers on documents that change state *(Phase 4)*: `purchase` (never deleted; cancelled is final; once received only the paid / returned / refunded amounts and payment status may change), `purchase_item` and `purchase_charge` (draft only), `supplier_payment` (only POSTED → VOIDED), `supplier_opening_balance` (only its paid amount and void fields).
 4a. "At most one default" rules (default branch, default location per branch) use deferred constraint triggers (`enforce_single_default()`) instead of partial unique indexes, because Prisma's index diffing would try to drop indexes it doesn't model.
 4. CHECK constraints: amounts ≥ 0 on document lines, `quantity > 0` on lines, `quantityChange <> 0`, exactly one source FK per stock transaction, walk-in sales must be fully paid.
 5. FKs use `ON DELETE RESTRICT` throughout. Only owned child rows of *draft* purchases cascade.
@@ -268,7 +277,7 @@ This is done in a single SQL `UPDATE … SET average_cost = …, quantity = quan
 - Sellable customer returns come back at the **original `SaleItem.unitCost`**, which keeps COGS reversal exact.
 
 **On issue** (sale, damage move, purchase return, write-off), the average is unchanged and the cost leaves at the current average. For a sale, that cost is snapshotted to `SaleItem.unitCost`.
-Purchase returns leave at the original `landedUnitCost`, and the average is recalculated for the remaining stock.
+Purchase returns leave at the original `landedUnitCost`, and the average is recalculated for the remaining stock. *(Phase 4: `applyMovement(..., { exitAtCost: true })`: `newAvg = (qty × avg − outQty × landedUnitCost) / (qty − outQty)`, rounded to 4 dp and never below 0; when the quantity reaches 0 the average is kept.)*
 
 **Reports:**
 - COGS = Σ `SaleItem.lineCost` − Σ `SalesReturnItem.quantity × unitCost`

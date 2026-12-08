@@ -51,3 +51,15 @@ export function formatMoney(value: DecimalInput, currency = "LKR"): string {
 
 /** Validates a user-entered money string: non-negative, at most 2 decimals. */
 export const MONEY_PATTERN = /^\d{1,12}(\.\d{1,2})?$/;
+
+export function minDecimal(a: DecimalInput, b: DecimalInput): Decimal {
+  const x = dec(a);
+  const y = dec(b);
+  return x.lt(y) ? x : y;
+}
+
+export function maxDecimal(a: DecimalInput, b: DecimalInput): Decimal {
+  const x = dec(a);
+  const y = dec(b);
+  return x.gt(y) ? x : y;
+}
