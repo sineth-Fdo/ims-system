@@ -11,13 +11,14 @@ import { addDays, dayRange, localDateString, parseDateOnly, toDateOnly, zonedMid
 import { normalizePartNumber, normalizePhone, searchTokens } from "@/lib/catalog/normalize";
 import { isWholeNumber, type ReasonInput } from "@/lib/validations/common";
 import { computeSaleTotals, discountLimitViolations, saleDue, salePaymentStatus, saleTotalsProblems, type SaleTotalsInput } from "@/lib/sales/totals";
-import type { SaleCreateInput, SaleListQuery } from "@/lib/validations/sales";
+import type { PosCatalogQuery, SaleCreateInput, SaleListQuery } from "@/lib/validations/sales";
 import { creditDueDate, creditProblems, type CreditProblem } from "@/lib/sales/credit";
 import { applyMovement, lockLevels } from "@/repositories/inventory.repository";
 import { customerBalance, customerDue, lockCustomer, postCustomerEntry, type LockedCustomer } from "@/repositories/customer-ledger.repository";
 import { recordAudit } from "./audit.service";
 import { nextDocumentNumber } from "./document-number.service";
-import { getStockLocations, productSearchSql } from "./inventory.service";
+import { getStockLocations, productSearchSql, stockStatus } from "./inventory.service";
+import { categoryOptions } from "./category.service";
 import { getAllSettings, getSetting } from "./settings.service";
 import { getTaxContext } from "./tax-rate.service";
 
@@ -583,7 +584,50 @@ export type SaleLookupRow = {
   averageCost: string | null;
   /** The search was this product's SKU, barcode or part number (a scan: add it straight away). */
   exact: boolean;
+  /** Storage path of the main photo's thumbnail (320 px), if the product has photos. */
+  thumbPath?: string | null;
+  /** In stock but at or under the reorder level. */
+  lowStock?: boolean;
 };
+
+type LookupSqlRow = {
+  id: string;
+  sku: string;
+  name: string;
+  brand: string | null;
+  partNumber: string | null;
+  unit: string;
+  allowFractionalQty: boolean;
+  sellingPrice: string;
+  taxRateId: string | null;
+  stock: string;
+  status: string;
+  archived: boolean;
+  averageCost: string | null;
+  exact: boolean;
+  thumbPath?: string | null;
+  reorderLevel?: string | null;
+};
+
+function toLookupRow(r: LookupSqlRow, tax: Awaited<ReturnType<typeof getTaxContext>>, showCost: boolean): SaleLookupRow {
+  return {
+    id: r.id,
+    sku: r.sku,
+    name: r.name,
+    brand: r.brand,
+    partNumber: r.partNumber,
+    unit: r.unit,
+    allowFractionalQty: r.allowFractionalQty,
+    sellingPrice: dec(r.sellingPrice).toFixed(2),
+    taxRate: tax.rateFor(r.taxRateId).toString(),
+    stock: dec(r.stock).toString(),
+    sellable: r.status === "ACTIVE" && !r.archived && dec(r.sellingPrice).gt(0),
+    averageCost: showCost && r.averageCost !== null ? dec(r.averageCost).toString() : null,
+    exact: r.exact,
+    thumbPath: r.thumbPath ?? null,
+    lowStock: r.reorderLevel != null && stockStatus(r.stock, r.reorderLevel) === "low",
+  };
+}
 
 /**
  * Products for the till: search by words (name, SKU, brand, part numbers, and vehicles the part
@@ -601,24 +645,7 @@ export async function lookupSaleProducts(user: PermissionSubject, { q, ids }: { 
     ? Prisma.sql`p.id = ANY(${ids}::uuid[])`
     : Prisma.sql`p.archived_at IS NULL AND p.status = 'ACTIVE' AND ((${Prisma.join(tokens, " AND ")}) OR p.barcode = ${term})`;
   const partNo = normalizePartNumber(term);
-  const rows = await prisma.$queryRaw<
-    {
-      id: string;
-      sku: string;
-      name: string;
-      brand: string | null;
-      partNumber: string | null;
-      unit: string;
-      allowFractionalQty: boolean;
-      sellingPrice: string;
-      taxRateId: string | null;
-      stock: string;
-      status: string;
-      archived: boolean;
-      averageCost: string | null;
-      exact: boolean;
-    }[]
-  >`
+  const rows = await prisma.$queryRaw<LookupSqlRow[]>`
     SELECT p.id::text AS id, p.sku, p.name, b.name AS brand, p.manufacturer_part_number AS "partNumber", p.unit,
            p.allow_fractional_qty AS "allowFractionalQty", p.selling_price::text AS "sellingPrice", p.tax_rate_id::text AS "taxRateId",
            coalesce(m.quantity, 0)::text AS stock, p.status::text AS status, p.archived_at IS NOT NULL AS archived,
@@ -631,21 +658,113 @@ export async function lookupSaleProducts(user: PermissionSubject, { q, ids }: { 
      ORDER BY exact DESC,
               (coalesce(m.quantity, 0) > 0) DESC, p.name, p.sku
      LIMIT ${ids.length ? ids.length : 20}`;
-  return rows.map((r) => ({
-    id: r.id,
-    sku: r.sku,
-    name: r.name,
-    brand: r.brand,
-    partNumber: r.partNumber,
-    unit: r.unit,
-    allowFractionalQty: r.allowFractionalQty,
-    sellingPrice: dec(r.sellingPrice).toFixed(2),
-    taxRate: tax.rateFor(r.taxRateId).toString(),
-    stock: dec(r.stock).toString(),
-    sellable: r.status === "ACTIVE" && !r.archived && dec(r.sellingPrice).gt(0),
-    averageCost: showCost && r.averageCost !== null ? dec(r.averageCost).toString() : null,
-    exact: r.exact,
-  }));
+  return rows.map((r) => toLookupRow(r, tax, showCost));
+}
+
+/**
+ * Choices for the till's product filters: active categories (tree order), brands, vehicle makes and
+ * models. Part of selling, so `sales.create` is enough: a cashier without catalog access still
+ * gets the filters (names only).
+ */
+export async function posCatalogOptions(user: PermissionSubject) {
+  requirePermission(user, "sales.create");
+  const [categories, brands, makes, models] = await Promise.all([
+    categoryOptions(),
+    prisma.brand.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    prisma.vehicleMake.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    prisma.vehicleModel.findMany({ where: { isActive: true, make: { isActive: true } }, orderBy: { name: "asc" }, select: { id: true, name: true, makeId: true } }),
+  ]);
+  return { categories, brands: brands.map((b) => ({ value: b.id, label: b.name })), makes, models };
+}
+
+/** How far back "best sellers" look. Long enough to be stable, short enough to follow the season. */
+const POPULAR_DAYS = 90;
+
+export type PosCatalogPage = { rows: SaleLookupRow[]; total: number; page: number; pageSize: number };
+
+/**
+ * The till's product grid: active products with their photo, price and shop-floor stock, filtered
+ * by words (the same search as the scan box, vehicles included), category (with its subcategories),
+ * brand, vehicle fitment (make, model, year) and stock, sorted, one page at a time.
+ *
+ * Built for a counter that browses all day: one query per page (the total comes from a window
+ * count), the photo is the 320 px thumbnail, "best sellers" ranks by units sold in the last
+ * 90 days, and an exact SKU / barcode / part-number match always comes first so a scan lands on top.
+ */
+export async function browseSaleProducts(user: PermissionSubject, query: PosCatalogQuery): Promise<PosCatalogPage> {
+  requirePermission(user, "sales.create");
+  const term = query.q?.trim() ?? "";
+  const tokens = productSearchSql(term, { vehicles: true });
+  const [{ main }, tax] = await Promise.all([getStockLocations(), getTaxContext()]);
+  const showCost = can(user, "products.view_cost");
+
+  const where: Prisma.Sql[] = [Prisma.sql`p.archived_at IS NULL`, Prisma.sql`p.status = 'ACTIVE'`];
+  if (tokens.length) where.push(Prisma.sql`((${Prisma.join(tokens, " AND ")}) OR p.barcode = ${term})`);
+  if (query.categoryId) {
+    where.push(Prisma.sql`p.category_id IN (SELECT c.id FROM category c WHERE c.id = ${query.categoryId}::uuid OR c.parent_id = ${query.categoryId}::uuid)`);
+  }
+  if (query.brandId) where.push(Prisma.sql`p.brand_id = ${query.brandId}::uuid`);
+  if (query.inStock) where.push(Prisma.sql`coalesce(m.quantity, 0) > 0`);
+  if (query.makeId || query.modelId || query.year) {
+    const fit: Prisma.Sql[] = [Prisma.sql`vc.product_id = p.id`];
+    if (query.modelId) fit.push(Prisma.sql`v.model_id = ${query.modelId}::uuid`);
+    else if (query.makeId) fit.push(Prisma.sql`vm.make_id = ${query.makeId}::uuid`);
+    if (query.year) fit.push(Prisma.sql`v.year_from <= ${query.year} AND coalesce(v.year_to, 9999) >= ${query.year}`);
+    where.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM vehicle_compatibility vc
+        JOIN vehicle v ON v.id = vc.vehicle_id
+        JOIN vehicle_model vm ON vm.id = v.model_id
+       WHERE ${Prisma.join(fit, " AND ")})`);
+  }
+
+  const popular = query.sort === "popular";
+  const order = {
+    popular: Prisma.sql`coalesce(pop.sold, 0) DESC, (coalesce(m.quantity, 0) > 0) DESC, p.name, p.id`,
+    name: Prisma.sql`p.name, p.sku, p.id`,
+    price_asc: Prisma.sql`p.selling_price, p.name, p.id`,
+    price_desc: Prisma.sql`p.selling_price DESC, p.name, p.id`,
+    stock: Prisma.sql`coalesce(m.quantity, 0) DESC, p.name, p.id`,
+  }[query.sort];
+  const partNo = normalizePartNumber(term);
+  const exact = term
+    ? Prisma.sql`coalesce(p.sku = ${term.toUpperCase()} OR p.barcode = ${term} OR (${partNo} <> '' AND p.mpn_normalized = ${partNo}), false)`
+    : Prisma.sql`false`;
+  const since = new Date(Date.now() - POPULAR_DAYS * 86_400_000);
+
+  const ranking = term ? Prisma.sql`${exact} DESC, ${order}` : order;
+
+  // The page is picked first; the photo lookup then runs for its rows only, not every match.
+  const rows = await prisma.$queryRaw<(LookupSqlRow & { total: bigint })[]>`
+    WITH ${popular ? Prisma.sql`pop AS (
+      SELECT si.product_id, sum(si.quantity) AS sold
+        FROM sale_item si JOIN sale s ON s.id = si.sale_id
+       WHERE s.status = 'COMPLETED' AND s.sold_at >= ${since}
+       GROUP BY si.product_id
+    ),` : Prisma.empty}
+    hits AS (
+      SELECT p.id AS pid, p.id::text AS id, p.sku, p.name, b.name AS brand, p.manufacturer_part_number AS "partNumber", p.unit,
+             p.allow_fractional_qty AS "allowFractionalQty", p.selling_price::text AS "sellingPrice", p.tax_rate_id::text AS "taxRateId",
+             coalesce(m.quantity, 0)::text AS stock, p.status::text AS status, false AS archived,
+             m.average_cost::text AS "averageCost", p.reorder_level::text AS "reorderLevel", ${exact} AS exact,
+             count(*) OVER () AS total, row_number() OVER (ORDER BY ${ranking}) AS pos
+        FROM product p
+        LEFT JOIN brand b ON b.id = p.brand_id
+        LEFT JOIN inventory_level m ON m.product_id = p.id AND m.location_id = ${main.id}::uuid
+        ${popular ? Prisma.sql`LEFT JOIN pop ON pop.product_id = p.id` : Prisma.empty}
+       WHERE ${Prisma.join(where, " AND ")}
+       ORDER BY ${ranking}
+       LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}
+    )
+    SELECT h.*, (SELECT i.thumb_path FROM product_image i WHERE i.product_id = h.pid ORDER BY i.sort_order, i.created_at LIMIT 1) AS "thumbPath"
+      FROM hits h
+     ORDER BY h.pos`;
+
+  return {
+    rows: rows.map((r) => toLookupRow(r, tax, showCost)),
+    total: rows.length ? Number(rows[0].total) : 0,
+    page: query.page,
+    pageSize: query.pageSize,
+  };
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────

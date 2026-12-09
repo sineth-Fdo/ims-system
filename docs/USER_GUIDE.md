@@ -21,10 +21,24 @@ A thin bar at the top of the screen means a page is loading.
 
 ## 2. Selling at the till (Point of sale)
 
-1. **Find the product**: type part of the name, the SKU, the barcode or the part number in the
-   search box (**F2**), or scan the barcode. Pick it with the arrow keys and **Enter**.
-2. Change the **quantity** if needed. Each line shows the stock left. A line that can't be sold
-   (no stock, no price, inactive) is marked: remove it.
+The till shows the products as cards with their photo, price and stock on the left; the sale
+itself (lines, customer, totals, payment) stays on the right while you browse. On a smaller
+screen the sale is under the products: the **View sale** bar at the bottom jumps to it.
+
+1. **Find the product** and press **Add** on its card (pressing again adds one more):
+   - **Search** (**F2**): part of the name, the SKU, the part number, the brand or the vehicle,
+     e.g. `corolla 2015 filter`. The cards narrow as you type.
+   - **Scan** the barcode (or type a code and press **Enter**): the product goes straight onto the
+     sale. With several matches, **Enter** moves to the cards; use the arrow keys and **Enter**.
+   - **Filters**: category (its subcategories included), brand, the customer's vehicle
+     (make → model → year), and **In stock only**. **Clear** resets them.
+   - **Sort**: best sellers (the last 90 days, the default), name, price or most in stock. The sort
+     and the in-stock choice are remembered on this computer.
+   - Each card shows the stock left (amber when low), and how many are already on the sale. **Add**
+     is greyed out when the product is out of stock, has no price, or all its stock is already on
+     the sale. More cards load as you scroll (or press **Show more**).
+2. Change the **quantity** on the sale if needed. Each line shows the stock left. A line that can't
+   be sold (no stock, no price, inactive) is marked: remove it.
 3. **Discount** (optional) on a line or on the whole bill. Up to the shop's limit (10% unless the
    owner changed it) anyone can give; more needs a manager.
 4. **Customer** (**F4**): leave empty for a walk-in sale, or choose a registered customer.

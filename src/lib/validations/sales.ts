@@ -178,3 +178,31 @@ export const taxRateInputSchema = z
   .refine((v) => !v.isDefault || v.isActive, { path: ["isActive"], message: "The default rate must be active" });
 export type TaxRateInput = z.infer<typeof taxRateInputSchema>;
 export type TaxRateFormValues = z.input<typeof taxRateInputSchema>;
+
+// ── Till product browser ────────────────────────────────────────────────────
+
+export const POS_CATALOG_SORTS = ["popular", "name", "price_asc", "price_desc", "stock"] as const;
+export type PosCatalogSort = (typeof POS_CATALOG_SORTS)[number];
+export const POS_CATALOG_PAGE_SIZE = 24;
+
+/**
+ * The product grid at the till: words (as the search box), filters and a sort, one page at a time.
+ * A bad parameter falls back to its default rather than failing, like the list pages.
+ */
+export const posCatalogQuery = z.object({
+  q: z.string().trim().max(100).optional().catch(undefined),
+  categoryId: uuid.optional().catch(undefined),
+  brandId: uuid.optional().catch(undefined),
+  makeId: uuid.optional().catch(undefined),
+  modelId: uuid.optional().catch(undefined),
+  year: z.coerce.number().int().min(1900).max(2100).optional().catch(undefined),
+  inStock: z
+    .enum(["true", "false"])
+    .optional()
+    .catch(undefined)
+    .transform((v) => v === "true"),
+  sort: z.enum(POS_CATALOG_SORTS).default("popular").catch("popular"),
+  page: z.coerce.number().int().min(1).max(10_000).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(6).max(60).default(POS_CATALOG_PAGE_SIZE).catch(POS_CATALOG_PAGE_SIZE),
+});
+export type PosCatalogQuery = z.infer<typeof posCatalogQuery>;

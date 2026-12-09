@@ -6,14 +6,19 @@ import { productInputSchema, type ProductFormValues } from "@/lib/validations/ca
 import { customerInputSchema } from "@/lib/validations/parties";
 import { adjustmentInputSchema } from "@/lib/validations/inventory";
 import { reasonSchema } from "@/lib/validations/common";
-import { saleCreateSchema, salesReturnSchema, taxRateInputSchema, type SaleCreateFormValues } from "@/lib/validations/sales";
+import { posCatalogQuery, saleCreateSchema, salesReturnSchema, taxRateInputSchema, type SaleCreateFormValues } from "@/lib/validations/sales";
+import { vehicleInputSchema } from "@/lib/validations/vehicles";
 import { createProduct, setProductArchived, updateProduct } from "@/services/product.service";
 import { createCustomer, updateCustomer } from "@/services/customer.service";
 import { getStockLocations } from "@/services/inventory.service";
 import { postAdjustment } from "@/services/stock-adjustment.service";
 import { updateSetting } from "@/services/settings.service";
 import { createTaxRate, updateTaxRate } from "@/services/tax-rate.service";
-import { createSale, getSale, getSalesToday, listSales, lookupSaleProducts, voidSale } from "@/services/sale.service";
+import { browseSaleProducts, createSale, getSale, getSalesToday, listSales, lookupSaleProducts, posCatalogOptions, voidSale } from "@/services/sale.service";
+import { createBrand } from "@/services/brand.service";
+import { createCategory } from "@/services/category.service";
+import { createMake, createModel, createVehicle } from "@/services/vehicle.service";
+import { addFitment } from "@/services/fitment.service";
 import { createSalesReturn, getReturnableSale } from "@/services/sales-return.service";
 import { findLedgerMismatches } from "@/repositories/inventory.repository";
 import { newContext, uniq } from "./helpers";
@@ -327,6 +332,119 @@ describe("till search", () => {
     expect((await lookupSaleProducts(owner.user, { q: `wire SP-${tag}`, ids: [] })).map((r) => r.id)).toEqual([]);
     const byId = await lookupSaleProducts(owner.user, { ids: [exact.id, other.id] });
     expect(Object.fromEntries(byId.map((r) => [r.id, r.sellable]))).toEqual({ [exact.id]: true, [other.id]: false });
+  });
+});
+
+describe("till product grid", () => {
+  const browse = (ctx: Ctx, query: Record<string, unknown>) => browseSaleProducts(ctx.user, posCatalogQuery.parse(query));
+  const ids = async (ctx: Ctx, query: Record<string, unknown>) => (await browse(ctx, { sort: "name", ...query })).rows.map((r) => r.id);
+
+  it("searches, pages with a total, puts an exact code first and leaves out what can't be sold", async () => {
+    const tag = uniq();
+    const made = [];
+    for (let i = 1; i <= 7; i++) made.push(await stocked(owner, "3", "10", { name: `Grid pad ${tag} ${i}`, sku: `GP${i}-${tag}`.toUpperCase() }));
+    const inactive = await product(owner, { name: `Grid pad ${tag} off`, status: "INACTIVE" });
+    const archived = await product(owner, { name: `Grid pad ${tag} archived` });
+    await setProductArchived(owner, archived.id, true);
+
+    const first = await browse(owner, { q: `grid pad ${tag}`, sort: "name", pageSize: 6 });
+    expect(first.total).toBe(7);
+    expect(first.rows.map((r) => r.id)).toEqual(made.slice(0, 6).map((p) => p.id));
+    const second = await browse(owner, { q: `grid pad ${tag}`, sort: "name", pageSize: 6, page: 2 });
+    expect(second.rows.map((r) => r.id)).toEqual([made[6].id]);
+    expect([...first.rows, ...second.rows].map((r) => r.id)).not.toContain(inactive.id);
+
+    // A scanned SKU lands on top whatever the sort, flagged so the till adds it at once.
+    const scan = await browse(owner, { q: made[4].sku, sort: "price_desc" });
+    expect(scan.rows[0]).toMatchObject({ id: made[4].id, exact: true, sellable: true, stock: "3" });
+
+    expect(await browse(owner, { q: `nothing-${tag}` })).toEqual({ rows: [], total: 0, page: 1, pageSize: 24 });
+  });
+
+  it("filters by category (with subcategories), brand and stock, and flags low stock", async () => {
+    const tag = uniq();
+    const root = await createCategory(owner, { name: `Grid brakes ${tag}`, parentId: null, description: null, sortOrder: 0, isActive: true });
+    const child = await createCategory(owner, { name: "Pads", parentId: root.id, description: null, sortOrder: 0, isActive: true });
+    const brand = await createBrand(owner, { name: `Grid brand ${tag}`, isActive: true });
+    const inRoot = await stocked(owner, "1", "10", { name: `Disc ${tag}`, categoryId: root.id, brandId: brand.id, reorderLevel: "2" });
+    const inChild = await product(owner, { name: `Pad ${tag}`, categoryId: child.id, brandId: brand.id });
+    await stocked(owner, "5", "10", { name: `Other ${tag}` });
+
+    expect((await ids(owner, { categoryId: root.id })).sort()).toEqual([inRoot.id, inChild.id].sort());
+    expect(await ids(owner, { categoryId: child.id })).toEqual([inChild.id]);
+    expect((await ids(owner, { brandId: brand.id })).sort()).toEqual([inRoot.id, inChild.id].sort());
+    expect(await ids(owner, { brandId: brand.id, inStock: "true" })).toEqual([inRoot.id]);
+
+    const rows = (await browse(owner, { brandId: brand.id, sort: "stock" })).rows;
+    expect(rows.map((r) => [r.id, r.stock, r.lowStock])).toEqual([
+      [inRoot.id, "1", true],
+      [inChild.id, "0", false],
+    ]);
+  });
+
+  it("filters by the vehicle a part fits: make, model and year", async () => {
+    const tag = uniq();
+    const make = await createMake(owner, { name: `Grid make ${tag}`, isActive: true });
+    const axio = await createModel(owner, { makeId: make.id, name: "Axio", isActive: true });
+    const vitz = await createModel(owner, { makeId: make.id, name: "Vitz", isActive: true });
+    const nze141 = await createVehicle(owner, vehicleInputSchema.parse({ modelId: axio.id, chassisCode: "NZE141", yearFrom: 2006, yearTo: 2012 }));
+    const ksp90 = await createVehicle(owner, vehicleInputSchema.parse({ modelId: vitz.id, chassisCode: "KSP90", yearFrom: 2005, yearTo: "" }));
+    const axioPad = await product(owner, { name: `Pad ${tag}` });
+    const vitzPad = await product(owner, { name: `Pad ${tag} small` });
+    await addFitment(owner, axioPad.id, { vehicleId: nze141.id, position: "ANY", notes: null });
+    await addFitment(owner, vitzPad.id, { vehicleId: ksp90.id, position: "ANY", notes: null });
+
+    expect(await ids(owner, { makeId: make.id })).toEqual([axioPad.id, vitzPad.id]);
+    expect(await ids(owner, { makeId: make.id, modelId: vitz.id })).toEqual([vitzPad.id]);
+    expect(await ids(owner, { makeId: make.id, year: 2010 })).toEqual([axioPad.id, vitzPad.id]);
+    expect(await ids(owner, { makeId: make.id, year: 2020 })).toEqual([vitzPad.id]); // no end year: still produced
+    expect(await ids(owner, { modelId: axio.id, year: 2015 })).toEqual([]);
+  });
+
+  it("sorts by best sellers, price and stock, and shows the first photo", async () => {
+    const tag = uniq();
+    const cheap = await stocked(owner, "20", "10", { name: `Sorted ${tag} a`, sellingPrice: "100" });
+    const dear = await stocked(owner, "2", "10", { name: `Sorted ${tag} b`, sellingPrice: "900" });
+    const mid = await stocked(owner, "8", "10", { name: `Sorted ${tag} c`, sellingPrice: "500" });
+    await sell(owner, [{ productId: mid.id, quantity: "3" }], cashFor("1500"));
+    await sell(owner, [{ productId: dear.id, quantity: "1" }], cashFor("900"));
+    const voided = await sell(owner, [{ productId: cheap.id, quantity: "9" }], cashFor("900"));
+    await voidSale(owner, voided.id, reasonSchema.parse({ reason: "Mistake" })); // voided sales don't count
+
+    const order = async (sort: string) => (await browse(owner, { q: `sorted ${tag}`, sort })).rows.map((r) => r.id);
+    expect(await order("popular")).toEqual([mid.id, dear.id, cheap.id]);
+    expect(await order("price_asc")).toEqual([cheap.id, mid.id, dear.id]);
+    expect(await order("price_desc")).toEqual([dear.id, mid.id, cheap.id]);
+    expect(await order("stock")).toEqual([cheap.id, mid.id, dear.id]);
+
+    for (const [sortOrder, name] of [[1, "second"], [0, "first"]] as const) {
+      await prisma.productImage.create({
+        data: { productId: cheap.id, storagePath: `products/${tag}/${name}.webp`, thumbPath: `products/${tag}/${name}-thumb.webp`, mimeType: "image/webp", sizeBytes: 10, sortOrder },
+      });
+    }
+    const rows = (await browse(owner, { q: `sorted ${tag}`, sort: "name" })).rows;
+    expect(rows.map((r) => r.thumbPath)).toEqual([`products/${tag}/first-thumb.webp`, null, null]);
+  });
+
+  it("is for those who sell: costs stay hidden from cashiers, and the filters come with it", async () => {
+    const tag = uniq();
+    const cashier = await newContext("cashier");
+    const stock = await newContext("stock_manager");
+    const p = await stocked(owner, "1", "75", { name: `Guarded ${tag}` });
+    expect((await browse(cashier, { q: `guarded ${tag}` })).rows[0]).toMatchObject({ id: p.id, averageCost: null });
+    expect((await browse(owner, { q: `guarded ${tag}` })).rows[0].averageCost).toBe("75");
+    expect(await errorOf(browse(stock, {}))).toBeInstanceOf(ForbiddenError);
+    expect(await errorOf(posCatalogOptions(stock.user))).toBeInstanceOf(ForbiddenError);
+
+    const brand = await createBrand(owner, { name: `Opt brand ${tag}`, isActive: true });
+    const hidden = await createBrand(owner, { name: `Opt hidden ${tag}`, isActive: false });
+    const make = await createMake(owner, { name: `Opt make ${tag}`, isActive: true });
+    const model = await createModel(owner, { makeId: make.id, name: "Model", isActive: true });
+    const options = await posCatalogOptions(cashier.user);
+    expect(options.brands).toContainEqual({ value: brand.id, label: brand.name });
+    expect(options.brands.map((b) => b.value)).not.toContain(hidden.id);
+    expect(options.makes).toContainEqual({ id: make.id, name: make.name });
+    expect(options.models).toContainEqual({ id: model.id, name: "Model", makeId: make.id });
   });
 });
 

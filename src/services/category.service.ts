@@ -50,6 +50,11 @@ export async function listCategories(user: PermissionSubject): Promise<CategoryR
  */
 export async function listCategoryOptions(user: PermissionSubject, includeId?: string | null) {
   requirePermission(user, "products.view");
+  return categoryOptions(includeId);
+}
+
+/** The category choices without a permission check: for services that have checked their own. */
+export async function categoryOptions(includeId?: string | null) {
   const rows = await prisma.category.findMany({
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     select: { id: true, name: true, parentId: true, isActive: true },

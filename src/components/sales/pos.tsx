@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CheckCircle2Icon, FileTextIcon, MinusIcon, PlusIcon, PrinterIcon, ReceiptIcon, SearchIcon, Trash2Icon, UserIcon, UserPlusIcon, XIcon } from "lucide-react";
+import { CheckCircle2Icon, FileTextIcon, MinusIcon, PlusIcon, PrinterIcon, ReceiptIcon, ShoppingCartIcon, Trash2Icon, UserIcon, UserPlusIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { MoneyInput } from "@/components/forms/money-input";
 import { CustomerDialog, type CreatedCustomer } from "@/components/parties/party-dialogs";
+import { PosProductBrowser, type PosCatalogOptions } from "@/components/sales/pos-product-browser";
 import { api, ApiError, errorMessage } from "@/lib/api/client";
 import { dec, formatAmount, type Decimal } from "@/lib/money";
 import { formatQty } from "@/lib/inventory/labels";
@@ -27,7 +28,9 @@ import type { SaleLookupRow } from "@/services/sale.service";
 import type { CustomerAccount } from "@/services/customer-account.service";
 
 /**
- * The till. Keyboard first:
+ * The till: the product grid on the left (photos, search, filters; Add puts a product on the sale),
+ * the ticket on the right (lines, customer, totals, payment), kept in view while browsing.
+ * Keyboard first:
  *   F2  search products (type a name, SKU, part number or vehicle; a scanned code adds at once)
  *   F4  choose a customer          F8  cash received          F9 / Ctrl+Enter  complete the sale
  *
@@ -127,6 +130,8 @@ type PosProps = {
   pricesIncludeTax: boolean;
   taxEnabled: boolean;
   paymentMethods: PaymentMethod[];
+  /** Filter choices for the product grid. */
+  catalog: PosCatalogOptions;
 };
 
 const noSubscribe = () => () => {};
@@ -140,10 +145,15 @@ export function Pos(props: PosProps) {
   );
   if (!inBrowser) {
     return (
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
-        <div className="space-y-4">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="space-y-3">
           <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-64 w-full" />
+          <Skeleton className="h-9 w-full" />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+            {Array.from({ length: 8 }, (_, i) => (
+              <Skeleton key={i} className="h-64" />
+            ))}
+          </div>
         </div>
         <Skeleton className="h-96 w-full" />
       </div>
@@ -162,6 +172,7 @@ function Till({
   pricesIncludeTax,
   taxEnabled,
   paymentMethods,
+  catalog,
 }: PosProps) {
   const router = useRouter();
   const storageKey = `pos-cart:v1:${userId}`;
@@ -180,6 +191,8 @@ function Till({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
+  // Completed sales on this till: the product grid reloads stock after each.
+  const [salesDone, setSalesDone] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
   const [onAccount, setOnAccount] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
@@ -446,6 +459,7 @@ function Till({
       const saved = await api<Done>("/api/sales", { method: "POST", body });
       resetSale();
       setDone(saved);
+      setSalesDone((n) => n + 1);
       router.refresh();
     } catch (err) {
       if (err instanceof ApiError) {
@@ -503,162 +517,184 @@ function Till({
   }, []);
 
   const unitsInCart = preview.parsed.reduce((s, p) => s.plus(p.qty), dec(0));
+  // What the grid's cards show as "on this sale"; a card re-renders only when its own count changes.
+  const cartQty = useMemo(() => new Map(preview.parsed.map((p) => [p.line.product.id, p.qty.toString()])), [preview.parsed]);
+
+  // A product just added: scroll the ticket's list (only the list, never the page) to its line.
+  const cartListRef = useRef<HTMLUListElement>(null);
+  const lineCount = useRef(lines.length);
+  useEffect(() => {
+    const list = cartListRef.current;
+    if (list && lines.length > lineCount.current) list.scrollTop = list.scrollHeight;
+    lineCount.current = lines.length;
+  }, [lines.length]);
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
-      {/* ── Left: search and cart ── */}
-      <div className="min-w-0 space-y-4">
-        <ProductSearch inputRef={searchRef} onAdd={addProduct} currency={currency} />
-
-        <Card className="py-0">
-          <CardContent className="p-0">
-            {lines.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-6 py-16 text-center text-muted-foreground">
-                <ReceiptIcon className="size-8" aria-hidden />
-                <p className="font-medium text-foreground">No products on this sale yet</p>
-                <p className="text-sm">Search or scan above. Shortcuts: F2 search · F4 customer · F8 cash · F9 complete.</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-b text-left text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Product</th>
-                      <th className="w-36 px-2 py-2 font-medium">Qty</th>
-                      <th className="hidden px-2 py-2 text-right font-medium sm:table-cell">Price</th>
-                      <th className="w-28 px-2 py-2 font-medium">Discount</th>
-                      <th className="px-2 py-2 text-right font-medium">Total</th>
-                      <th className="w-10 px-2 py-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.parsed.map((p, index) => {
-                      const { line } = p;
-                      const t = preview.totals?.lines[index];
-                      const id = line.product.id;
-                      const stock = dec(line.product.stock);
-                      const short = p.qty.gt(stock);
-                      const qtyError = errors[`${id}.quantity`] ?? p.qtyError ?? (short ? `Only ${formatQty(stock)} in stock` : undefined);
-                      const discountError = errors[`${id}.discount`] ?? p.discountError ?? (preview.problems.some((x) => x.kind === "line_discount" && x.index === index) ? "More than the line" : undefined);
-                      const revenue = t ? t.lineTotal.minus(t.taxAmount) : null;
-                      const belowCost = line.product.averageCost !== null && revenue !== null && p.qty.gt(0) && revenue.lt(p.qty.times(dec(line.product.averageCost)).toDecimalPlaces(2));
-                      const step = (delta: number) => {
-                        const next = p.qty.plus(delta);
-                        if (next.gt(0)) updateLine(id, { quantity: next.toString() });
-                      };
-                      return (
-                        <tr key={id} className="border-b align-top last:border-0">
-                          <td className="px-3 py-2">
-                            <div className="font-medium">{line.product.name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              <span className="font-mono">{line.product.sku}</span>
-                              {line.product.brand && ` · ${line.product.brand}`}
-                              {line.product.partNumber && ` · ${line.product.partNumber}`}
-                            </div>
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {!line.product.sellable && <Badge variant="destructive">Can&apos;t be sold now: remove it</Badge>}
-                              {preview.overLimit.has(index) && (
-                                <Badge variant={canOverrideDiscount ? "secondary" : "destructive"}>
-                                  {canOverrideDiscount ? `Above ${maxDiscountPercent}% (manager)` : `Above the ${maxDiscountPercent}% limit`}
-                                </Badge>
-                              )}
-                              {belowCost && <Badge variant="outline">Below cost</Badge>}
-                              {t && !t.taxRate.isZero() && taxEnabled && (
-                                <span className="text-xs text-muted-foreground">
-                                  Tax {t.taxRate.toString()}%{pricesIncludeTax ? " incl." : ""}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-2 py-2">
-                            <div className="flex items-center gap-1">
-                              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="One less" tabIndex={-1} onClick={() => step(-1)}>
-                                <MinusIcon />
-                              </Button>
-                              <Input
-                                inputMode="decimal"
-                                aria-label={`Quantity of ${line.product.name}`}
-                                aria-invalid={!!qtyError}
-                                className="h-8 min-w-14 text-right tabular-nums"
-                                value={line.quantity}
-                                onChange={(e) => updateLine(id, { quantity: e.target.value })}
-                                onKeyDown={(e) => {
-                                  if (e.key === "ArrowUp") {
-                                    e.preventDefault();
-                                    step(1);
-                                  } else if (e.key === "ArrowDown") {
-                                    e.preventDefault();
-                                    step(-1);
-                                  } else if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    searchRef.current?.focus();
-                                  }
-                                }}
-                              />
-                              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="One more" tabIndex={-1} onClick={() => step(1)}>
-                                <PlusIcon />
-                              </Button>
-                            </div>
-                            <p className={`mt-1 text-xs ${qtyError ? "text-destructive" : "text-muted-foreground"}`}>
-                              {qtyError ?? `${formatQty(stock)} ${line.product.unit} in stock`}
-                            </p>
-                          </td>
-                          <td className="hidden px-2 py-2 text-right tabular-nums sm:table-cell">
-                            <div className="pt-1.5">{formatAmount(line.product.sellingPrice)}</div>
-                          </td>
-                          <td className="px-2 py-2">
-                            <MoneyInput
-                              allowPercent
-                              aria-label={`Discount on ${line.product.name}`}
-                              aria-invalid={!!discountError}
-                              placeholder="0 or 5%"
-                              className="h-8 text-right"
-                              value={line.discount}
-                              onValueChange={(v) => updateLine(id, { discount: v })}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  searchRef.current?.focus();
-                                }
-                              }}
-                            />
-                            {discountError ? (
-                              <p className="mt-1 text-xs text-destructive">{discountError}</p>
-                            ) : (
-                              line.discount.includes("%") && <p className="mt-1 text-xs text-muted-foreground tabular-nums">−{formatAmount(p.discount)}</p>
-                            )}
-                          </td>
-                          <td className="px-2 py-2 text-right font-medium tabular-nums">
-                            <div className="pt-1.5">{t ? formatAmount(t.lineTotal) : "—"}</div>
-                          </td>
-                          <td className="px-2 py-2">
-                            <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={`Remove ${line.product.name}`} onClick={() => removeLine(id)}>
-                              <XIcon />
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+      {/* ── Left: the product grid ── */}
+      <div className="min-w-0">
+        <PosProductBrowser searchRef={searchRef} onAdd={addProduct} cartQty={cartQty} currency={currency} options={catalog} refreshKey={salesDone} />
+        {/* Narrower screens put the ticket under the grid: keep the sale one tap away. */}
         {lines.length > 0 && (
-          <div className="flex items-center justify-between text-sm text-muted-foreground">
-            <span>
-              {lines.length} {lines.length === 1 ? "product" : "products"} · {formatQty(unitsInCart)} units
-            </span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmClear(true)}>
-              <Trash2Icon /> Clear sale
+          <div className="sticky bottom-3 z-10 mt-4 xl:hidden">
+            <Button
+              type="button"
+              size="lg"
+              className="h-12 w-full justify-between text-base shadow-lg"
+              onClick={() => document.getElementById("pos-ticket")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            >
+              <span className="flex items-center gap-2">
+                <ShoppingCartIcon aria-hidden />
+                {lines.length} {lines.length === 1 ? "product" : "products"} · {formatQty(unitsInCart)} units
+              </span>
+              <span className="tabular-nums">
+                {currency} {formatAmount(grandTotal)} · View sale
+              </span>
             </Button>
           </div>
         )}
       </div>
 
-      {/* ── Right: customer, totals, payment ── */}
-      <div className="space-y-4">
+      {/* ── Right: the ticket (sale lines, customer, totals, payment); stays in view while browsing ── */}
+      <div
+        id="pos-ticket"
+        className="min-w-0 scroll-mt-18 space-y-4 xl:sticky xl:top-18 xl:max-h-[calc(100dvh-5.5rem)] xl:self-start xl:overflow-y-auto xl:overscroll-contain xl:pr-1 xl:pb-1"
+      >
+        <Card className="gap-0 py-0">
+          <div className="flex items-center gap-2 border-b px-4 py-2.5">
+            <ReceiptIcon className="size-4 text-muted-foreground" aria-hidden />
+            <h2 className="font-medium">Current sale</h2>
+            {lines.length > 0 && (
+              <>
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  · {lines.length} {lines.length === 1 ? "product" : "products"}, {formatQty(unitsInCart)} units
+                </span>
+                <Button type="button" variant="ghost" size="sm" className="ml-auto h-7" onClick={() => setConfirmClear(true)}>
+                  <Trash2Icon /> Clear
+                </Button>
+              </>
+            )}
+          </div>
+          {lines.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 px-6 py-10 text-center text-muted-foreground">
+              <ShoppingCartIcon className="size-8" aria-hidden />
+              <p className="font-medium text-foreground">No products on this sale yet</p>
+              <p className="text-sm">Press Add on a product, or scan its barcode. F2 search · F4 customer · F8 cash · F9 complete.</p>
+            </div>
+          ) : (
+            <ul ref={cartListRef} aria-label="Products on this sale" className="divide-y xl:max-h-[min(26rem,45dvh)] xl:overflow-y-auto">
+              {preview.parsed.map((p, index) => {
+                const { line } = p;
+                const t = preview.totals?.lines[index];
+                const id = line.product.id;
+                const stock = dec(line.product.stock);
+                const short = p.qty.gt(stock);
+                const qtyError = errors[`${id}.quantity`] ?? p.qtyError ?? (short ? `Only ${formatQty(stock)} in stock` : undefined);
+                const discountError =
+                  errors[`${id}.discount`] ?? p.discountError ?? (preview.problems.some((x) => x.kind === "line_discount" && x.index === index) ? "More than the line" : undefined);
+                const revenue = t ? t.lineTotal.minus(t.taxAmount) : null;
+                const belowCost =
+                  line.product.averageCost !== null && revenue !== null && p.qty.gt(0) && revenue.lt(p.qty.times(dec(line.product.averageCost)).toDecimalPlaces(2));
+                const step = (delta: number) => {
+                  const next = p.qty.plus(delta);
+                  if (next.gt(0)) updateLine(id, { quantity: next.toString() });
+                };
+                const showTax = t && !t.taxRate.isZero() && taxEnabled;
+                return (
+                  <li key={id} className="space-y-2 px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="line-clamp-2 text-sm leading-snug font-medium">{line.product.name}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          <span className="font-mono">{line.product.sku}</span>
+                          {line.product.partNumber && ` · ${line.product.partNumber}`} · {formatAmount(line.product.sellingPrice)} each
+                        </div>
+                      </div>
+                      <div className="pt-0.5 text-right font-medium tabular-nums">{t ? formatAmount(t.lineTotal) : "—"}</div>
+                      <Button type="button" variant="ghost" size="icon" className="-mt-1 -mr-2 size-7 shrink-0" aria-label={`Remove ${line.product.name}`} onClick={() => removeLine(id)}>
+                        <XIcon />
+                      </Button>
+                    </div>
+                    <div className="flex items-start gap-2">
+                      <div className="w-36 shrink-0">
+                        <div className="flex items-center gap-1">
+                          <Button type="button" variant="outline" size="icon" className="size-8 shrink-0" aria-label="One less" tabIndex={-1} onClick={() => step(-1)}>
+                            <MinusIcon />
+                          </Button>
+                          <Input
+                            inputMode="decimal"
+                            aria-label={`Quantity of ${line.product.name}`}
+                            aria-invalid={!!qtyError}
+                            className="h-8 min-w-12 text-center tabular-nums"
+                            value={line.quantity}
+                            onChange={(e) => updateLine(id, { quantity: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                step(1);
+                              } else if (e.key === "ArrowDown") {
+                                e.preventDefault();
+                                step(-1);
+                              } else if (e.key === "Enter") {
+                                e.preventDefault();
+                                searchRef.current?.focus();
+                              }
+                            }}
+                          />
+                          <Button type="button" variant="outline" size="icon" className="size-8 shrink-0" aria-label="One more" tabIndex={-1} onClick={() => step(1)}>
+                            <PlusIcon />
+                          </Button>
+                        </div>
+                        <p className={`mt-1 text-xs ${qtyError ? "text-destructive" : "text-muted-foreground"}`}>
+                          {qtyError ?? `${formatQty(stock)} ${line.product.unit} in stock`}
+                        </p>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <MoneyInput
+                          allowPercent
+                          aria-label={`Discount on ${line.product.name}`}
+                          aria-invalid={!!discountError}
+                          placeholder="Discount: 0 or 5%"
+                          className="h-8 text-right"
+                          value={line.discount}
+                          onValueChange={(v) => updateLine(id, { discount: v })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              searchRef.current?.focus();
+                            }
+                          }}
+                        />
+                        {discountError ? (
+                          <p className="mt-1 text-right text-xs text-destructive">{discountError}</p>
+                        ) : (
+                          line.discount.includes("%") && <p className="mt-1 text-right text-xs text-muted-foreground tabular-nums">−{formatAmount(p.discount)}</p>
+                        )}
+                      </div>
+                    </div>
+                    {(!line.product.sellable || preview.overLimit.has(index) || belowCost || showTax) && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {!line.product.sellable && <Badge variant="destructive">Can&apos;t be sold now: remove it</Badge>}
+                        {preview.overLimit.has(index) && (
+                          <Badge variant={canOverrideDiscount ? "secondary" : "destructive"}>
+                            {canOverrideDiscount ? `Above ${maxDiscountPercent}% (manager)` : `Above the ${maxDiscountPercent}% limit`}
+                          </Badge>
+                        )}
+                        {belowCost && <Badge variant="outline">Below cost</Badge>}
+                        {showTax && (
+                          <span className="text-xs text-muted-foreground">
+                            Tax {t.taxRate.toString()}%{pricesIncludeTax ? " incl." : ""}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+
         <CustomerPanel
           inputRef={customerRef}
           customer={customer}
@@ -909,168 +945,6 @@ function Row({ label, value }: { label: string; value: string }) {
     <div className="flex justify-between gap-4">
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="tabular-nums">{value}</dd>
-    </div>
-  );
-}
-
-// ── Product search ───────────────────────────────────────────────────────
-
-function ProductSearch({ inputRef, onAdd, currency }: { inputRef: React.RefObject<HTMLInputElement | null>; onAdd: (row: SaleLookupRow) => void; currency: string }) {
-  const listId = "pos-product-results";
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<{ term: string; rows: SaleLookupRow[] }>({ term: "", rows: [] });
-  const [active, setActive] = useState(0);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const search = useCallback(async (term: string, signal?: AbortSignal) => {
-    const rows = await api<SaleLookupRow[]>(`/api/sales/lookup?q=${encodeURIComponent(term)}`, { signal });
-    setResults({ term, rows });
-    setActive(0);
-    return rows;
-  }, []);
-
-  useEffect(() => {
-    const term = q.trim();
-    if (!term) return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        await search(term, controller.signal);
-        setOpen(true);
-      } catch (e) {
-        if (!controller.signal.aborted) setError(errorMessage(e));
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [q, search]);
-
-  const rows = q.trim() && results.term === q.trim() ? results.rows : [];
-
-  function pick(row: SaleLookupRow) {
-    onAdd(row);
-    setQ("");
-    setResults({ term: "", rows: [] });
-    setOpen(false);
-    inputRef.current?.focus();
-  }
-
-  async function onEnter() {
-    const term = q.trim();
-    if (!term) return;
-    // A barcode scanner types the code and presses Enter at once: search now, and add an exact match.
-    let current = rows;
-    if (results.term !== term) {
-      try {
-        setLoading(true);
-        current = await search(term);
-      } catch (e) {
-        setError(errorMessage(e));
-        return;
-      } finally {
-        setLoading(false);
-      }
-    }
-    const exact = current.filter((r) => r.exact);
-    if (exact.length === 1) return pick(exact[0]);
-    if (current.length === 1) return pick(current[0]);
-    if (open && current[active]) return pick(current[active]);
-    setOpen(true);
-  }
-
-  return (
-    <div className="relative">
-      <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground" aria-hidden />
-      <Input
-        ref={inputRef}
-        role="combobox"
-        aria-expanded={open && rows.length > 0}
-        aria-controls={listId}
-        aria-activedescendant={open && rows[active] ? `${listId}-${rows[active].id}` : undefined}
-        aria-label="Search or scan products"
-        autoComplete="off"
-        placeholder="Search or scan: name, SKU, part number, vehicle (e.g. corolla 2015 filter)   F2"
-        value={q}
-        onChange={(e) => {
-          setQ(e.target.value);
-          if (!e.target.value.trim()) setOpen(false);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setOpen(true);
-            setActive((i) => Math.min(i + 1, rows.length - 1));
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setActive((i) => Math.max(i - 1, 0));
-          } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
-            e.preventDefault();
-            void onEnter();
-          } else if (e.key === "Escape") {
-            if (open) setOpen(false);
-            else setQ("");
-          }
-        }}
-        onFocus={() => rows.length && setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
-        className="h-12 pl-10 text-base"
-      />
-      {loading && <Spinner className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground" />}
-      {error && <p className="mt-1 text-sm text-destructive">{error}</p>}
-      {open && q.trim() && !loading && results.term === q.trim() && (
-        <ul id={listId} role="listbox" className="absolute z-30 mt-1 max-h-[28rem] w-full overflow-auto rounded-md border bg-popover p-1 text-sm shadow-lg">
-          {rows.length === 0 ? (
-            <li className="px-3 py-2 text-muted-foreground">No products found. Try fewer words, or a part number.</li>
-          ) : (
-            rows.map((row, i) => {
-              const out = dec(row.stock).lte(0);
-              return (
-                <li
-                  key={row.id}
-                  id={`${listId}-${row.id}`}
-                  role="option"
-                  aria-selected={i === active}
-                  aria-disabled={out || !row.sellable}
-                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-sm px-3 py-2 ${i === active ? "bg-accent text-accent-foreground" : ""} ${out || !row.sellable ? "opacity-60" : ""}`}
-                  onMouseEnter={() => setActive(i)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pick(row)}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate font-medium">{row.name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      <span className="font-mono">{row.sku}</span>
-                      {row.brand && ` · ${row.brand}`}
-                      {row.partNumber && ` · ${row.partNumber}`}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-right tabular-nums">
-                    <span className="block font-medium">
-                      {dec(row.sellingPrice).gt(0) ? (
-                        <>
-                          <span className="text-xs font-normal text-muted-foreground">{currency} </span>
-                          {formatAmount(row.sellingPrice)}
-                        </>
-                      ) : (
-                        <span className="text-xs text-destructive">No price</span>
-                      )}
-                    </span>
-                    <span className={`block text-xs ${out ? "text-destructive" : "text-muted-foreground"}`}>{out ? "Out of stock" : `${formatQty(row.stock)} ${row.unit}`}</span>
-                  </span>
-                </li>
-              );
-            })
-          )}
-        </ul>
-      )}
     </div>
   );
 }

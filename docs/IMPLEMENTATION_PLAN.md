@@ -237,6 +237,13 @@ The five documents in `docs/`. No code changes.
 - New screen layout: role list (built-in and custom, users and permission counts) with a detail panel (select-all per area, requirement hints, unsaved-changes bar, Duplicate / Rename / Delete). The Users page only offers roles the signed-in user may give.
 - Tests: 541 in total (34 files): requirement rules and the built-in roles satisfying them (unit); create, template copy, keys, duplicate names, rename, delete in use (including deactivated users), requirements, and the escalation rules for roles and user accounts (integration).
 
+## After Phase 8: Till product grid ✅ (2026-12-09)
+- **The till browses as well as searches**: products as photo cards (price, shop-floor stock with a low-stock mark, "already on the sale" count, Add button); one box for search and scan (a scanned code still adds at once); filters for category (with subcategories), brand, vehicle make/model/year and in-stock; sorts for best sellers (units sold in completed sales, last 90 days), name, price and stock.
+- **Layout**: grid on the left, the ticket (compact sale lines, customer, totals, payment) sticky on the right; below `xl` a "View sale" bar keeps the sale in reach.
+- **Built to stay fast**: `GET /api/sales/catalog` (`sales.create`) returns one page of 24 per query with the total from a window count; the photo is looked up for the page's rows only; an exact SKU/barcode/part-number match always ranks first. The client debounces typing, cancels superseded requests, caches answers for a minute (never across a completed sale), keeps previous results visible while loading, memoizes cards, and lets off-screen cards skip layout (`content-visibility`). The filter choices come from `posCatalogOptions` (names only, `sales.create`), so a cashier without catalog access still gets them.
+- No migration: the existing indexes cover it (`product_image(product_id, sort_order)`, `sale(sold_at)`, the product search indexes).
+- Tests: 551 in total (34 files): query parsing (unit); search, paging and total, exact match first, unsellable products left out, category with subcategories, brand, in-stock, low stock, vehicle make/model/year, every sort (voided sales not counted), first photo, cost hidden from cashiers, permissions and filter choices (integration).
+
 ## Critical workflows (must be correct before UI polish)
 1. Receive purchase → stock ↑, WAC updated, payable posted.
 2. Complete sale → stock ↓ atomically, cost snapshotted, payment/credit posted.

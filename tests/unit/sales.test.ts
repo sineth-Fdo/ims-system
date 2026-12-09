@@ -11,7 +11,7 @@ import {
   salePaymentStatus,
   saleTotalsProblems,
 } from "@/lib/sales/totals";
-import { saleCreateSchema, salesReturnSchema, taxRateInputSchema } from "@/lib/validations/sales";
+import { posCatalogQuery, saleCreateSchema, salesReturnSchema, taxRateInputSchema } from "@/lib/validations/sales";
 
 const s = (d: { toString(): string }) => d.toString();
 const P = "11111111-1111-4111-8111-111111111111";
@@ -160,5 +160,31 @@ describe("sale request validation", () => {
     expect(taxRateInputSchema.safeParse({ name: "VAT", rate: "100.01" }).success).toBe(false);
     expect(taxRateInputSchema.safeParse({ name: "VAT", rate: "-1" }).success).toBe(false);
     expect(taxRateInputSchema.safeParse({ name: "VAT", rate: "18", isDefault: true, isActive: false }).success).toBe(false);
+  });
+});
+
+describe("till product grid query", () => {
+  it("defaults to the first page of best sellers", () => {
+    expect(posCatalogQuery.parse({})).toEqual({ inStock: false, sort: "popular", page: 1, pageSize: 24 });
+  });
+
+  it("reads the filters from a query string", () => {
+    const id = "6f1c2c7e-3a1b-4c55-9a1e-2f6a8b0c1d2e";
+    expect(posCatalogQuery.parse({ q: "  axio pad ", categoryId: id, modelId: id, year: "2015", inStock: "true", sort: "price_desc", page: "3", pageSize: "48" })).toEqual({
+      q: "axio pad",
+      categoryId: id,
+      modelId: id,
+      year: 2015,
+      inStock: true,
+      sort: "price_desc",
+      page: 3,
+      pageSize: 48,
+    });
+  });
+
+  it("ignores bad values instead of failing the till", () => {
+    expect(
+      posCatalogQuery.parse({ categoryId: "nope", brandId: "1", year: "15", inStock: "yes", sort: "random", page: "0", pageSize: "5000", q: "x".repeat(101) }),
+    ).toEqual({ inStock: false, sort: "popular", page: 1, pageSize: 24 });
   });
 });
