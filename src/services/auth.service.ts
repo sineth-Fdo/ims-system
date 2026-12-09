@@ -6,6 +6,7 @@ import { loadAuthUser, type AuthUser } from "@/lib/auth/session";
 import type { RequestMeta, ServiceContext } from "@/lib/context";
 import { AppError, ForbiddenError, UnauthorizedError } from "@/lib/errors";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
+import { logger } from "@/lib/logger";
 import type { LoginInput } from "@/lib/validations/auth";
 import { recordAudit } from "./audit.service";
 
@@ -78,7 +79,7 @@ export async function requestPasswordReset(meta: RequestMeta, email: string): Pr
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
     redirectTo: `${serverEnv().NEXT_PUBLIC_APP_URL}/reset-password`,
   });
-  if (error) console.error(`[auth] ${meta.requestId} reset email failed`, error.message);
+  if (error) logger.error("auth.reset_email_failed", { requestId: meta.requestId, code: error.code, message: error.message });
   await recordAudit(prisma, meta, {
     action: "auth.password_reset_requested",
     entityType: "UserProfile",
@@ -88,6 +89,7 @@ export async function requestPasswordReset(meta: RequestMeta, email: string): Pr
 
 /** Change the signed-in user's own password (also completes the reset-link flow). */
 export async function changeOwnPassword(ctx: ServiceContext, password: string): Promise<void> {
+  await consumeRateLimit(`password-change:${ctx.user.id}`, RATE_LIMITS.passwordChange);
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.auth.updateUser({ password });
   if (error) {

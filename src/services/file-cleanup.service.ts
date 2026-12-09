@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma, type Db } from "@/lib/prisma";
+import { logger } from "@/lib/logger";
 import { supabaseStorage, type StorageGateway } from "@/lib/storage/storage-gateway";
 import { getShopLogoPath } from "./shop-logo.service";
 
@@ -36,10 +37,10 @@ export async function removeFilesQuietly(storage: StorageGateway, paths: string[
   try {
     await storage.remove(paths);
   } catch (error) {
-    console.error("[storage] could not delete files; queued for the clean-up job", paths, error);
+    logger.error("storage.delete_failed", { paths, note: "queued for the clean-up job", error });
     await prisma.pendingFileCleanup
       .createMany({ data: paths.map((path) => ({ path, reason: "DELETE_FAILED" as const, dueAt: new Date() })), skipDuplicates: true })
-      .catch((queueError) => console.error("[storage] could not queue files for clean-up", paths, queueError));
+      .catch((queueError) => logger.error("storage.cleanup_queue_failed", { paths, error: queueError }));
   }
 }
 

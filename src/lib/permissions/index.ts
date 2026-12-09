@@ -2,7 +2,16 @@ import { ForbiddenError } from "@/lib/errors";
 import { ALL_PERMISSION_KEYS, type PermissionKey } from "./keys";
 import { OWNER_ROLE_KEY } from "./roles";
 
-export { PERMISSIONS, ALL_PERMISSION_KEYS, isPermissionKey, type PermissionKey } from "./keys";
+export {
+  PERMISSIONS,
+  ALL_PERMISSION_KEYS,
+  PERMISSION_REQUIRES,
+  isPermissionKey,
+  requirementsOf,
+  dependentsOf,
+  missingRequirements,
+  type PermissionKey,
+} from "./keys";
 export { SYSTEM_ROLES, OWNER_ROLE_KEY, type SystemRoleKey } from "./roles";
 
 /** The minimum a permission check needs to know about a user. */

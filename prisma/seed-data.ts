@@ -26,7 +26,9 @@ export async function seedReferenceData(prisma: PrismaClient) {
     const existing = await prisma.role.findUnique({ where: { key } });
     const role =
       existing ??
-      (await prisma.role.create({ data: { key, name: def.name, description: def.description, isSystem: true } }));
+      (await prisma.role.create({
+        data: { key, name: def.name, normalizedName: normalizeName(def.name), description: def.description, isSystem: true },
+      }));
     if (!existing || key === OWNER_ROLE_KEY) {
       await prisma.rolePermission.createMany({
         data: def.permissions.map((p) => ({ roleId: role.id, permissionId: permissionIds.get(p)! })),

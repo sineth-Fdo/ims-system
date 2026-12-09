@@ -1,4 +1,5 @@
 import { withCronApi } from "@/lib/api/handler";
+import { logger } from "@/lib/logger";
 import { runFileCleanup } from "@/services/file-cleanup.service";
 
 /**
@@ -18,6 +19,6 @@ export const GET = withCronApi(async () => {
     total.inUse += run.inUse;
     total.remaining = run.remaining;
   } while (total.remaining && Date.now() - started < 50_000);
-  console.info("[cron] file clean-up", total);
+  logger.info("cron.file_cleanup", total);
   return total;
 });

@@ -12,6 +12,9 @@ export type RateLimitRule = { limit: number; windowSeconds: number };
 export const RATE_LIMITS = {
   login: { limit: 10, windowSeconds: 300 },
   passwordReset: { limit: 5, windowSeconds: 900 },
+  /** Changing your own password, per user: stops a hijacked session from hammering the auth provider. */
+  passwordChange: { limit: 5, windowSeconds: 900 },
+  /** Creating and editing users, (de)activating them, resetting passwords, changing role permissions. */
   userAdmin: { limit: 30, windowSeconds: 300 },
   /** Upload URLs (product images and logo), per user: 60 per 10 minutes is far above real use. */
   imageUpload: { limit: 60, windowSeconds: 600 },
@@ -23,6 +26,13 @@ export const RATE_LIMITS = {
   salesDocuments: { limit: 300, windowSeconds: 300 },
   /** Excel exports, per user: a report export reads a lot; 30 in 5 minutes is plenty by hand. */
   reportExport: { limit: 30, windowSeconds: 300 },
+  /**
+   * Backstop for every state-changing API call (POST/PUT/PATCH/DELETE), per user, applied by
+   * withApi. Two writes a second for five minutes is far above anyone working by hand; it stops a
+   * runaway script, a stuck client retry loop or a stolen session from flooding the database.
+   * The specific limits above are tighter and still apply.
+   */
+  apiWrites: { limit: 600, windowSeconds: 300 },
 } satisfies Record<string, RateLimitRule>;
 
 export async function consumeRateLimit(key: string, rule: RateLimitRule, now = new Date()): Promise<void> {

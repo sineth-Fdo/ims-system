@@ -2,6 +2,7 @@ import "server-only";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import { withDbRetry } from "@/lib/db-errors";
+import { logger } from "@/lib/logger";
 
 /**
  * One PrismaClient per server process. Each client owns a connection pool, so creating one
@@ -40,10 +41,11 @@ function checkConnectionString(connectionString: string) {
     const url = new URL(connectionString);
     const isSupabase = url.hostname.endsWith(".supabase.com") || url.hostname.endsWith(".supabase.co");
     if (isSupabase && url.port !== "6543") {
-      console.warn(
-        "[db] DATABASE_URL does not use Supabase's transaction pooler (port 6543). " +
-          "Serverless instances may run out of database connections under load. See README › Deployment.",
-      );
+      logger.warn("db.not_using_pooler", {
+        note:
+          "DATABASE_URL does not use Supabase's transaction pooler (port 6543). " +
+          "Serverless instances may run out of database connections under load. See docs/DEPLOYMENT.md.",
+      });
     }
   } catch {
     // An unparsable URL fails loudly on the first query.

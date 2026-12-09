@@ -1,5 +1,6 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { logger } from "@/lib/logger";
 import { isUpstreamUnavailable } from "@/lib/supabase/fetch-timeout";
 import { AppError } from "@/lib/errors";
 import { PUBLIC_BUCKET } from "./constants";
@@ -20,7 +21,7 @@ export interface StorageGateway {
 }
 
 function storageError(action: string, error: unknown): never {
-  console.error(`[storage] could not ${action}`, error);
+  logger.error("storage.error", { action, error });
   if (isUpstreamUnavailable(error)) {
     throw new AppError(503, "STORAGE_UNAVAILABLE", "Image storage did not respond in time. Please try again in a moment.", {
       retryAfterSeconds: 5,

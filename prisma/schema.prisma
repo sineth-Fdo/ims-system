@@ -75,15 +75,18 @@ model UserProfile {
 }
 
 model Role {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  /// Stable machine key: owner, manager, cashier, stock_manager.
-  key         String   @unique
-  name        String
-  description String?
-  /// System roles cannot be deleted; the owner role always has every permission.
-  isSystem    Boolean  @default(false) @map("is_system")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Stable machine key: owner, manager, cashier, stock_manager for the built-in roles;
+  /// custom_<name>[_n] for roles the shop creates. Never changes after creation.
+  key            String   @unique
+  name           String
+  /// Lower-cased name with collapsed spaces, so two roles can't differ only by case or spacing.
+  normalizedName String   @unique @map("normalized_name")
+  description    String?
+  /// System roles cannot be renamed or deleted; the owner role always has every permission.
+  isSystem       Boolean  @default(false) @map("is_system")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   permissions RolePermission[]
   users       UserProfile[]
@@ -967,6 +970,8 @@ model SupplierPayment {
 
   @@index([supplierId, createdAt])
   @@index([createdAt])
+  /// Reports and the cash summary select supplier payments by the day they were paid.
+  @@index([paidOn])
   @@map("supplier_payment")
 }
 
@@ -1367,6 +1372,8 @@ model CustomerPayment {
 
   @@index([customerId, createdAt])
   @@index([createdAt])
+  /// Reports and the cash summary select account payments by the day they were received.
+  @@index([receivedOn])
   @@map("customer_payment")
 }
 

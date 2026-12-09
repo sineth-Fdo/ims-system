@@ -205,15 +205,37 @@ The five documents in `docs/`. No code changes.
 - **No net profit**: the system records no expenses yet, so the profit report stops at gross profit and shows stock losses separately (RPT-04).
 - Server-side PDF generation is not included: the print pages are saved as PDF from the browser.
 
-## Phase 8: Hardening & production readiness
-- Permission audit of every route (an automated test enumerates the route handlers and checks that each one uses `withApi`).
-- Audit log viewer (owner). ✅ Done in Phase 1.
-- Clean-up job for uploaded images that were never confirmed. ✅ Done in Phase 3.
-- **Turn audit logging back on:** remove `AUDIT_LOG_ENABLED=false` from every environment (or set `"true"`), then check that a login creates an `auth.login` row.
-- Rate limits on sensitive endpoints, security headers, upload review.
-- Index review with `EXPLAIN` on generated volume (e.g. 20k products, 200k sales lines).
-- Error monitoring (structured logs + request IDs; optional Sentry if approved).
-- Docs: README, setup, Vercel + Supabase deployment, environment variables, backup/restore runbook, user guide.
+## Phase 8: Hardening & production readiness ✅ (completed 2026-12-09)
+
+**Delivered**
+- **Permission audit**, in two tests that fail the build when a route is added carelessly:
+  - static (`route-guards.test.ts`): every handler uses `withApi`/`withPublicApi`/`withCronApi`, and every authenticated handler names a permission unless it is on a short exception list that says why (own profile, own password, active payment methods and tax rates for the POS, report export whose service checks the report's permission); stale exceptions fail too.
+  - runtime (`route-auth.test.ts`): all 85 authenticated and cron API route modules are loaded and every method is called as a signed-out visitor; each answers 401 before any database or rate-limit work (cron jobs: 401 without the secret).
+- **Audit logging back on**: `.env.example` now has `AUDIT_LOG_ENABLED="true"`; production leaves it unset or `"true"` (USR-05). New integration tests sign in through the real service (Supabase faked) with the variable **unset** and find the `auth.login` row with the request id, IP and user agent; plus failed sign-in, blocked (deactivated) user, the per-email limit and the development switch.
+- **Rate limits** (USR-06): own password change (5 / 15 min), user updates, (de)activation and role permission changes (with the existing user-admin limit), and a **per-user backstop on every state-changing API request** in `withApi` (600 / 5 min). Limits run only after authentication and the permission check.
+- **Security headers** (`src/lib/security-headers.ts`): a Content-Security-Policy (self + the Supabase project only; no plugins, frames, foreign form posts or framing; `upgrade-insecure-requests` on Vercel; dev-only `unsafe-eval` and websocket), HSTS, `X-Frame-Options`, nosniff, referrer policy, Permissions-Policy, COOP and CORP, and a `CSP_REPORT_ONLY` switch. Checked on a production build: headers present, the sign-in page renders in Chrome with no CSP violation.
+- **Upload review**: confirmed the Phase 3 design (browser resize, single-use signed URLs to server-chosen paths, server check of size, type and magic bytes, bucket limits, per-user upload limit, no SVG). No change needed.
+- **Index review** at generated volume (20k products, 40k sales / 200k sale lines and movements, 5k account payments; `EXPLAIN ANALYZE` and `pg_stat_statements`). Every hot path was already indexed except payments by business date: migration `20261209120000_payment_date_indexes` adds `customer_payment(received_on)` and `supplier_payment(paid_on)`. The sales list counted lines and returns with a relation `_count`, which made Prisma aggregate the whole `sale_item` table on every page (77 ms and growing); it now counts only the page's rows (24 ms). Results are in OPERATIONS.md §6.
+- **Error monitoring**: structured JSON logs (`src/lib/logger.ts`, secrets redacted) for API 5xx and 429s and for the existing storage, auth, user and inventory warnings; request ids validated and taken from Vercel's `x-vercel-id` when present; `src/instrumentation.ts` logs page, Server Action and proxy failures with the digest the user sees; root `error.tsx` and `global-error.tsx` (with the new `retry`) show that reference; public `GET /api/health` for uptime monitors. Sentry was not added (needs the owner's approval; how to add it is in OPERATIONS.md).
+- **Docs**: [DEPLOYMENT.md](DEPLOYMENT.md) (plans, regions, Supabase and Vercel setup, every environment variable, migrations and the first owner, go-live checklist, releases and rollback), [OPERATIONS.md](OPERATIONS.md) (monitoring, log events, backups with an off-site dump, restore and a restore drill, incident playbooks, maintenance, performance baseline), [USER_GUIDE.md](USER_GUIDE.md) for shop staff; README, ARCHITECTURE and BUSINESS_RULES updated.
+- Tests: 525 in total (33 files). New: permission audit (static and runtime), security headers, logger and request ids, the write-limit backstop (unit); sign-in audit and limits, password-change limit, health check (integration).
+
+**Changes from the original plan**
+- **CSP without nonces.** Nonces need every page rendered per request, which Partial Prerendering rules out; the policy allows inline scripts (`'unsafe-inline'`) and still blocks every foreign origin. Next.js's experimental Subresource Integrity can tighten this later.
+- The volume benchmark was a one-off run against the test database (it bulk-loads rows past the business rules), not a committed test; its method and numbers are in OPERATIONS.md.
+
+**Your steps**
+- Apply the new migration: `npm run db:deploy` (development database now; production before this release goes live).
+- In your `.env` and in Vercel, set `AUDIT_LOG_ENABLED="true"` (or remove it), then sign in and check the audit log for the `auth.login` row.
+- Before go-live: work through DEPLOYMENT.md §5 and do the restore drill in OPERATIONS.md §3.
+
+## After Phase 8: Custom roles ✅ (2026-12-09)
+- **Roles are managed in the app**: the owner creates roles (from scratch or copied from another role), sets their permissions, renames and deletes them (only while nobody holds them); built-in roles keep their names and the owner role keeps everything (USR-07).
+- **Permission requirements** (USR-08): a permission that can't work alone brings what it needs (the editor ticks and unticks them together; the server refuses incomplete sets).
+- **No escalation** (USR-09, USR-10): non-owners grant, remove and hand out only rights they hold, and can't reset the password of, deactivate or edit someone with more rights. This also closes a gap that existed before custom roles: anyone with `users.manage` could give out any non-owner role.
+- Migration `20261209150000_custom_roles`: `role.normalized_name` (unique), a not-blank CHECK and a CHECK that custom role keys start with `custom_`, so they can never clash with a built-in key.
+- New screen layout: role list (built-in and custom, users and permission counts) with a detail panel (select-all per area, requirement hints, unsaved-changes bar, Duplicate / Rename / Delete). The Users page only offers roles the signed-in user may give.
+- Tests: 541 in total (34 files): requirement rules and the built-in roles satisfying them (unit); create, template copy, keys, duplicate names, rename, delete in use (including deactivated users), requirements, and the escalation rules for roles and user accounts (integration).
 
 ## Critical workflows (must be correct before UI polish)
 1. Receive purchase → stock ↑, WAC updated, payable posted.

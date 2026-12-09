@@ -70,7 +70,7 @@ erDiagram
 **UserProfile.** `id` (= `auth.users.id`, no default), `fullName`, `email` (unique), `phone?`, `roleId` → Role, `isActive`, `lastLoginAt?`, `createdById?`, timestamps.
 Auth credentials stay in Supabase's `auth` schema. We never copy passwords.
 
-**Role.** `key` (unique: `owner`, `manager`, `cashier`, `stock_manager`), `name`, `description`, `isSystem`.
+**Role.** `key` (unique and permanent: `owner`, `manager`, `cashier`, `stock_manager` for the built-in roles, `custom_<name>[_n]` for roles the shop creates; a CHECK forces the `custom_` prefix on non-system roles), `name`, `normalizedName` (unique: lower-cased, spaces collapsed, so names can't differ only by case), `description`, `isSystem`. Custom roles can be renamed and deleted while nobody holds them (the user's FK is `RESTRICT`). *(Custom roles added after Phase 8.)*
 **Permission.** `key` (unique, e.g. `sales.create`), `module`, `description`.
 **RolePermission.** PK (`roleId`, `permissionId`).
 
@@ -257,7 +257,15 @@ Lock order in every sale-side transaction: idempotency advisory lock → custome
 - Purchase: (`supplierId`, `createdAt`), (`status`, `receivedAt`). PurchaseItem: (`productId`).
 - Ledgers: (`customerId`, `createdAt`), (`supplierId`, `createdAt`). StockTransaction: see §3.6.
 
-These indexes get revisited with `EXPLAIN ANALYZE` on realistic seed volumes in Phase 8.
+- Payments: SalePayment (`paymentMethodId`, `receivedAt`); CustomerPayment (`receivedOn`) and SupplierPayment (`paidOn`) for reports by business date *(added in Phase 8)*.
+
+**Phase 8 review.** Checked with `EXPLAIN ANALYZE` and `pg_stat_statements` at 20k products and
+200k sale lines (method and timings: OPERATIONS.md §6). Every hot query had a usable index except
+payments by business date (added above). Not added on purpose: indexes on audit-style foreign keys
+(`createdById`, `voidedById`, `receivedById`) and on `sale.locationId`. No query filters by them, and
+they only matter when deleting a user or location, which the app never does (users are
+deactivated). The full-period reports (stock movement opening balances, a year of sales by
+product) read every row in range by design and stay under 0.4 s at that volume.
 
 ## 6. Concurrency: how two cashiers can't sell the last unit twice
 
