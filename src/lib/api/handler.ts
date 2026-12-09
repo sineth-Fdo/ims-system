@@ -8,6 +8,8 @@ import { requestMetaFrom, type RequestMeta, type ServiceContext } from "@/lib/co
 import { classifyDbError } from "@/lib/db-errors";
 import { AppError, ForbiddenError, UnauthorizedError, zodToValidationError } from "@/lib/errors";
 import { requirePermission, type PermissionKey } from "@/lib/permissions";
+import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
+import { logger } from "@/lib/logger";
 
 /**
  * Every Route Handler is wrapped with withApi (authenticated) or withPublicApi (login, reset).
@@ -15,6 +17,7 @@ import { requirePermission, type PermissionKey } from "@/lib/permissions";
  *   * a verified, active user (401 otherwise)
  *   * an optional coarse permission check (403); services still check fine-grained rules
  *   * a same-origin check on state-changing requests (CSRF defence in depth)
+ *   * a per-user rate limit on state-changing requests (RATE_LIMITS.apiWrites)
  *   * one JSON error shape, { error: { code, message, details? } }, with no stack traces
  *   * an x-request-id header that matches the server logs and audit entries
  */
@@ -35,16 +38,19 @@ export function withApi<P extends RouteParams = RouteParams>(
 ) {
   return async (req: NextRequest, route: RouteContextArg<P>): Promise<Response> => {
     const meta = requestMetaFrom(req.headers);
+    let userId: string | undefined;
     try {
       assertSameOrigin(req);
       const user = await getCurrentUser();
       if (!user) throw new UnauthorizedError();
+      userId = user.id;
       if (options.permission) requirePermission(user, options.permission);
+      if (MUTATING.has(req.method)) await consumeRateLimit(`api-write:${user.id}`, RATE_LIMITS.apiWrites);
       const params = route?.params ? await route.params : ({} as P);
       const result = await handler({ req, ctx: { ...meta, user }, params });
       return toResponse(result, meta);
     } catch (error) {
-      return errorResponse(error, meta);
+      return errorResponse(error, meta, { req, userId });
     }
   };
 }
@@ -57,7 +63,7 @@ export function withPublicApi<P extends RouteParams = RouteParams>(handler: (arg
       const params = route?.params ? await route.params : ({} as P);
       return toResponse(await handler({ req, meta, params }), meta);
     } catch (error) {
-      return errorResponse(error, meta);
+      return errorResponse(error, meta, { req });
     }
   };
 }
@@ -73,7 +79,7 @@ export function withCronApi(handler: (args: { req: NextRequest; meta: RequestMet
       assertCronSecret(req);
       return toResponse(await handler({ req, meta }), meta);
     } catch (error) {
-      return errorResponse(error, meta);
+      return errorResponse(error, meta, { req });
     }
   };
 }
@@ -126,10 +132,18 @@ export function serialize(value: unknown): unknown {
   return value;
 }
 
-export function errorResponse(error: unknown, meta: RequestMeta): Response {
+/**
+ * The JSON error response, logged when it matters: every 5xx as an error (with the original
+ * exception), and 429s as warnings (repeated ones point at a script or a stolen session).
+ * Expected outcomes (validation, permission, not found) are not logged; they are normal use.
+ */
+export function errorResponse(error: unknown, meta: RequestMeta, request?: { req: Pick<NextRequest, "method" | "nextUrl">; userId?: string }): Response {
   const appError = toAppError(error);
+  const where = request ? { method: request.req.method, path: request.req.nextUrl.pathname, userId: request.userId } : {};
   if (appError.status >= 500) {
-    console.error(`[api] ${meta.requestId} ${appError.code}`, error);
+    logger.error("api.error", { requestId: meta.requestId, status: appError.status, code: appError.code, ...where, error });
+  } else if (appError.status === 429) {
+    logger.warn("api.rate_limited", { requestId: meta.requestId, ...where, ip: meta.ipAddress });
   }
   const headers: Record<string, string> = { "x-request-id": meta.requestId, "cache-control": "no-store" };
   if (appError.details?.retryAfterSeconds) {

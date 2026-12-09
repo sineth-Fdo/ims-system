@@ -139,6 +139,7 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 - Tables: `Role`, `Permission`, `RolePermission`, plus `UserProfile.roleId`.
 - Permission keys are **defined in code** (`lib/permissions/keys.ts`, e.g. `products.update`, `sales.void`, `inventory.adjust`, `reports.financial`) and seeded into the database. Default role-to-permission mappings are also seeded. The owner can edit the mappings later.
 - The `owner` role is a system role. It always has every permission, and the last active owner cannot be deactivated.
+- **Custom roles.** Besides the four built-in roles, the owner creates roles for the shop's own jobs (Users → Roles & permissions), usually by copying a role and adjusting it, and gives them to users. Permission keys stay defined in code (a role is just a set of them), so every check works unchanged for custom roles. Guard rails (USR-07 … USR-10): requirements between permissions (`PERMISSION_REQUIRES`), nobody edits their own role, and non-owners can neither grant permissions nor hand out roles beyond their own rights, nor take over accounts with more rights (password reset, deactivate, edit).
 - Checks happen in **services**, through `requirePermission(ctx, key)`, so every entry point is covered. The UI hides what a user cannot do, but only for convenience.
 - Some limits are numeric rather than yes/no. For example, the maximum discount % without override comes from settings and is checked by the sales service.
 
@@ -171,16 +172,17 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 
 ## 9. Security checklist (applies to all phases)
 
-- Secrets live only in environment variables. `SUPABASE_SERVICE_ROLE_KEY` and `DATABASE_URL` are imported only from `server-only` modules, and nothing secret gets the `NEXT_PUBLIC_` prefix.
-- Every API route goes through `withApi()` (or `withPublicApi()` for login and reset, `withCronApi()` for scheduled jobs), which handles auth, permissions, zod validation and error mapping. The unit test `route-guards.test.ts` fails if any handler is unwrapped.
+- Secrets live only in environment variables. `SUPABASE_SECRET_KEY` and `DATABASE_URL` are read only by `server-only` modules, and nothing secret gets the `NEXT_PUBLIC_` prefix.
+- Every API route goes through `withApi()` (or `withPublicApi()` for login, reset and the health check, `withCronApi()` for scheduled jobs), which handles auth, permissions, zod validation and error mapping. Two tests audit this (Phase 8):
+  - `route-guards.test.ts` (static) fails if a handler is unwrapped, or if an authenticated handler names no permission and isn't on the documented exception list (`NO_ROUTE_PERMISSION`: own profile, own password, the POS lookups of active payment methods and tax rates, and report export, whose service checks the report's own permission). Stale exceptions fail too.
+  - `route-auth.test.ts` (runtime) loads every API route module and calls every method as a signed-out visitor: all must answer 401 before touching the database or the rate limiter (cron jobs: 401 without the secret).
 - **CSRF:** session cookies are `SameSite=Lax`, and `withApi` also rejects state-changing requests whose `Origin` header doesn't match the host.
-- **Baseline security headers** (frame denial, nosniff, referrer policy, HSTS) are set in `next.config.ts`. A full nonce-based CSP comes in Phase 8.
+- **Security headers** (`src/lib/security-headers.ts`, applied in `next.config.ts`): a Content-Security-Policy that allows only this origin and the Supabase project (images and signed uploads), no plugins, no frames, `form-action 'self'`, `frame-ancestors 'none'`, `upgrade-insecure-requests` on Vercel; plus HSTS, `X-Frame-Options`, nosniff, referrer policy, Permissions-Policy, COOP and CORP. **No nonces**: they require rendering every page per request, which Partial Prerendering (`cacheComponents`) rules out, so inline scripts are allowed with `'unsafe-inline'` as the Next.js guide recommends for this setup. `CSP_REPORT_ONLY=true` trials a change without enforcing it.
 - Writes that create documents (adjustments now; sales, purchases, payments, returns later) require an `idempotencyKey` with a unique constraint, which protects against double clicks and network retries. A repeated submit returns the first result instead of an error.
-- Rate limiting: Supabase Auth already rate-limits login and reset. Our own sensitive endpoints (login, user admin, upload URLs, stock adjustments; payments and voids later) use a small **Postgres-backed fixed-window limiter** (`RateLimitBucket` table), so no Redis is needed.
+- Rate limiting: Supabase Auth already rate-limits login and reset. Our own sensitive operations use a small **Postgres-backed fixed-window limiter** (`RateLimitBucket` table, `RATE_LIMITS` in `src/lib/rate-limit.ts`), so no Redis is needed: sign-in and reset emails (per IP and per email), own password change, user and role administration, upload URLs, stock adjustments, purchase and sales documents, and exports. On top of those, `withApi` limits **every state-changing request per user** (600 per 5 minutes), a backstop against scripts, stuck clients and stolen sessions. Limits are checked only after authentication and the permission check, so signed-out or forbidden callers never consume them.
 - The audit log is append-only and enforced by a database trigger. It records login, user and permission changes, product changes, documents, adjustments, payments and voids.
 - During development, audit writes can be switched off with `AUDIT_LOG_ENABLED=false` to save database space. `recordAudit()` then does nothing; services keep calling it, so turning it back on needs no code change. Anything other than exactly `"false"` keeps logging on, so a missing variable in production cannot disable the audit trail.
 - Uploads are validated server-side (size, declared type and the file's real first bytes), use server-chosen object paths, and rely on bucket limits.
-- Security headers (CSP, frame-ancestors, referrer-policy) are set in `next.config.ts` headers.
 
 ## 10. Money, quantities, time
 
@@ -197,9 +199,12 @@ Errors use one JSON envelope: `{ error: { code, message, details? } }`. `AppErro
 
 ## 12. Observability & operations
 
-- Structured server logs via `console` (Vercel log drains). Errors are reported with a request id.
+- **Structured logs** (`src/lib/logger.ts`): one JSON object per line with `level`, `time`, `event` and fields; secret-looking keys and passwords inside URLs are redacted. `withApi` logs every 5xx (`api.error`, with request id, user, path and the exception) and every 429 (`api.rate_limited`); expected outcomes (validation, 403, 404) are not logged.
+- **Request ids**: `x-request-id` from upstream if it looks sane, else Vercel's `x-vercel-id`, else a new UUID (`requestIdFrom`). It is returned in the `x-request-id` header and in every error body, and stored on the audit rows of the request, so a user's error message leads to the log line and the audit trail.
+- **Page errors**: `src/instrumentation.ts` (`onRequestError`) logs failures in Server Components, Server Actions and the proxy as `request.error` with the `digest`, which the error boundaries (`error.tsx`, `global-error.tsx`) show to the user as a reference.
+- **Health check**: `GET /api/health` (public, no session refresh) runs `SELECT 1` and answers `ok` or 503; for uptime monitors. Sentry is not installed (optional, needs the owner's approval; see OPERATIONS.md).
 - Vercel deploys a preview for each PR and production from `main`. Migrations run with `prisma migrate deploy` as a deliberate step before promoting a release. They never run automatically on the build.
-- Backups: Supabase daily backups (with point-in-time recovery on paid plans). Recovery steps go in the Phase 8 runbook.
+- Backups: Supabase daily backups (Pro plan, optional point-in-time recovery) plus a weekly off-site `supabase db dump`. Restore steps and the restore drill are in [OPERATIONS.md](OPERATIONS.md); deployment in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## 13. Module dependencies
 

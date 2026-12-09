@@ -9,7 +9,7 @@ import { TablePagination } from "@/components/data-table/table-pagination";
 import { keepPageInRange } from "@/lib/pagination";
 import { AddUserButton, UserRowActions } from "@/components/users/user-actions";
 import { requirePageUser } from "@/lib/auth/session";
-import { can } from "@/lib/permissions";
+import { can, OWNER_ROLE_KEY } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/dates";
 import { userListQuery } from "@/lib/validations/users";
 import { listUsers } from "@/services/user.service";
@@ -28,6 +28,11 @@ export default async function UsersPage({ searchParams }: PageProps<"/users">) {
   const [result, roles, localization] = await Promise.all([listUsers(user, query), listRoles(user), getSetting("localization")]);
   keepPageInRange("/users", params, result);
   const roleOptions = roles.map((r) => ({ id: r.id, key: r.key, name: r.name }));
+  // Roles this user may give to others: owners any; others only roles within their own rights.
+  const isOwner = user.roleKey === OWNER_ROLE_KEY;
+  const assignableRoles = roles
+    .filter((r) => isOwner || (r.key !== OWNER_ROLE_KEY && r.permissions.every((p) => user.permissions.has(p))))
+    .map((r) => ({ id: r.id, key: r.key, name: r.name }));
   const canManage = can(user, "users.manage");
 
   return (
@@ -35,7 +40,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/users">) {
       <PageHeader
         title="Users"
         description="Staff accounts and what role each person has."
-        actions={canManage ? <AddUserButton roles={roleOptions} /> : undefined}
+        actions={canManage ? <AddUserButton roles={assignableRoles} /> : undefined}
       />
       <Toolbar>
         <SearchInput placeholder="Search name or email…" />
@@ -88,7 +93,12 @@ export default async function UsersPage({ searchParams }: PageProps<"/users">) {
                   </TableCell>
                   {canManage && (
                     <TableCell>
-                      <UserRowActions user={row} roles={roleOptions} isSelf={row.id === user.id} />
+                      <UserRowActions
+                        user={row}
+                        // The user's current role stays in the list so the form can show it.
+                        roles={assignableRoles.some((r) => r.id === row.role.id) ? assignableRoles : [...assignableRoles, row.role]}
+                        isSelf={row.id === user.id}
+                      />
                     </TableCell>
                   )}
                 </TableRow>

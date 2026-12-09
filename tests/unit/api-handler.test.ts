@@ -2,13 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
-import { BusinessRuleError } from "@/lib/errors";
+import { BusinessRuleError, RateLimitError } from "@/lib/errors";
 import { resolvePermissions } from "@/lib/permissions";
 import type { AuthUser } from "@/lib/auth/session";
 
 // The wrapper's only dependency on the session: replace it with a controllable fake.
 const getCurrentUser = vi.fn<() => Promise<AuthUser | null>>();
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: () => getCurrentUser() }));
+
+// The write rate limit lives in Postgres; unit tests only check that the wrapper applies it.
+const consumeRateLimit = vi.fn<(key: string, rule: { limit: number; windowSeconds: number }) => Promise<void>>();
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
+  consumeRateLimit: (key: string, rule: { limit: number; windowSeconds: number }) => consumeRateLimit(key, rule),
+}));
 
 const { withApi, withCronApi, parseBody, created } = await import("@/lib/api/handler");
 
@@ -36,7 +43,11 @@ async function json(res: Response) {
   return (await res.json()) as { data?: unknown; error?: { code: string; message: string; details?: Record<string, unknown> } };
 }
 
-beforeEach(() => getCurrentUser.mockReset());
+beforeEach(() => {
+  getCurrentUser.mockReset();
+  consumeRateLimit.mockReset();
+  consumeRateLimit.mockResolvedValue(undefined);
+});
 
 describe("withApi", () => {
   const schema = z.object({ qty: z.number().int().positive() });
@@ -85,6 +96,30 @@ describe("withApi", () => {
     expect(res.status).toBe(403);
     const ok = await handler(req("POST", { qty: 1 }, { origin: "http://shop.local" }), route);
     expect(ok.status).toBe(201);
+  });
+
+  it("rate-limits state-changing requests per user (reads are not limited)", async () => {
+    getCurrentUser.mockResolvedValue(cashier);
+    const read = withApi({}, async () => ({ ok: true }));
+    expect((await read(req("GET"), route)).status).toBe(200);
+    expect(consumeRateLimit).not.toHaveBeenCalled();
+
+    expect((await handler(req("POST", { qty: 1 }), route)).status).toBe(201);
+    expect(consumeRateLimit).toHaveBeenCalledWith(`api-write:${cashier.id}`, { limit: 600, windowSeconds: 300 });
+
+    consumeRateLimit.mockRejectedValueOnce(new RateLimitError(42));
+    const limited = await handler(req("POST", { qty: 1 }), route);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("42");
+    expect((await json(limited)).error?.code).toBe("RATE_LIMITED");
+  });
+
+  it("never spends the write limit on signed-out or forbidden callers", async () => {
+    getCurrentUser.mockResolvedValue(null);
+    expect((await handler(req("POST", { qty: 1 }), route)).status).toBe(401);
+    getCurrentUser.mockResolvedValue({ ...cashier, permissions: resolvePermissions("cashier", []) });
+    expect((await handler(req("POST", { qty: 1 }), route)).status).toBe(403);
+    expect(consumeRateLimit).not.toHaveBeenCalled();
   });
 
   it("serializes Decimal and BigInt as strings (never floats) with status 201", async () => {

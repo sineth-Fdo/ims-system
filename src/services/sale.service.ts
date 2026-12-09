@@ -715,7 +715,6 @@ export async function listSales(user: PermissionSubject, query: SaleListQuery) {
         customer: { select: { id: true, name: true } },
         soldBy: { select: { fullName: true } },
         payments: { select: { paymentMethod: { select: { name: true } } } },
-        _count: { select: { items: true, returns: true } },
       },
       orderBy: [{ soldAt: "desc" }, { invoiceNumber: "desc" }],
       skip: (query.page - 1) * query.pageSize,
@@ -724,10 +723,22 @@ export async function listSales(user: PermissionSubject, query: SaleListQuery) {
     prisma.sale.count({ where }),
     prisma.sale.aggregate({ where: { AND: [where, { status: "COMPLETED" }] }, _sum: { grandTotal: true, returnedAmount: true }, _count: true }),
   ]);
+  // Line and return counts for this page only. A relation _count in findMany makes Prisma
+  // aggregate the whole sale_item table on every page, which grows with years of sales.
+  const ids = rows.map((r) => r.id);
+  const [itemCounts, returnCounts] = ids.length
+    ? await Promise.all([
+        prisma.saleItem.groupBy({ by: ["saleId"], where: { saleId: { in: ids } }, _count: { _all: true } }),
+        prisma.salesReturn.groupBy({ by: ["saleId"], where: { saleId: { in: ids } }, _count: { _all: true } }),
+      ])
+    : [[], []];
+  const itemsBySale = new Map(itemCounts.map((c) => [c.saleId, c._count._all]));
+  const returnsBySale = new Map(returnCounts.map((c) => [c.saleId, c._count._all]));
   const today = localDateString(new Date(), localization.timezone);
   return {
     rows: rows.map(({ payments, ...r }) => ({
       ...r,
+      _count: { items: itemsBySale.get(r.id) ?? 0, returns: returnsBySale.get(r.id) ?? 0 },
       paymentMethods: [...new Set(payments.map((p) => p.paymentMethod.name))],
       ...saleDueInfo(r, today),
     })),

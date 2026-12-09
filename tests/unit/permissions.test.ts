@@ -8,6 +8,11 @@ import {
   requirePermission,
   resolvePermissions,
   SYSTEM_ROLES,
+  PERMISSION_REQUIRES,
+  dependentsOf,
+  missingRequirements,
+  requirementsOf,
+  type PermissionKey,
 } from "@/lib/permissions";
 
 const subject = (roleKey: string, keys: string[]) => ({ roleKey, permissions: resolvePermissions(roleKey, keys) });
@@ -79,5 +84,34 @@ describe("default role permissions (BUSINESS_RULES default matrix)", () => {
     for (const denied of ["sales.create", "reports.financial", "customers.manage", "supplier_payments.manage"] as const) {
       expect(can(s, denied), denied).toBe(false);
     }
+  });
+});
+
+describe("permission requirements (custom roles)", () => {
+  it("only names real permissions, and has no cycles", () => {
+    for (const [key, needs] of Object.entries(PERMISSION_REQUIRES)) {
+      expect(isPermissionKey(key)).toBe(true);
+      for (const n of needs ?? []) expect(isPermissionKey(n)).toBe(true);
+      expect(requirementsOf(key as PermissionKey)).not.toContain(key);
+    }
+  });
+
+  it("the built-in roles already satisfy every requirement", () => {
+    for (const [key, role] of Object.entries(SYSTEM_ROLES)) {
+      expect(missingRequirements(role.permissions), key).toEqual([]);
+    }
+  });
+
+  it("follows requirements through other permissions, both ways", () => {
+    expect(requirementsOf("sales.discount_override").sort()).toEqual(["products.view", "sales.create", "sales.view"]);
+    expect(requirementsOf("customer_payments.void").sort()).toEqual(["customer_payments.manage", "customers.view"]);
+    expect(dependentsOf("sales.view")).toEqual(expect.arrayContaining(["sales.create", "sales.void", "returns.sales", "sales.discount_override", "credit.override"]));
+    expect(dependentsOf("reports.financial")).toEqual([]);
+  });
+
+  it("lists what is missing per permission", () => {
+    expect(missingRequirements(["sales.void"])).toEqual([{ permission: "sales.void", missing: ["sales.view"] }]);
+    expect(missingRequirements(["sales.void", "sales.view"])).toEqual([]);
+    expect(missingRequirements([])).toEqual([]);
   });
 });

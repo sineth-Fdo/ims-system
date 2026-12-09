@@ -73,3 +73,6 @@ Cash drawer and shift reconciliation, e-commerce, accounting ledger integration,
 | [DATABASE_DESIGN.md](DATABASE_DESIGN.md) | Entities, relationships, constraints, indexes, concurrency and costing mechanics |
 | [BUSINESS_RULES.md](BUSINESS_RULES.md) | Stock, sales, purchases, credit, returns and costing rules, written so they can be tested |
 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Phase-by-phase plan, deliverables, exit criteria, risks, open questions |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Vercel + Supabase setup, environment variables, first-deploy checklist, releasing updates |
+| [OPERATIONS.md](OPERATIONS.md) | Monitoring, logs, backups, restore, incidents, maintenance, performance baseline |
+| [USER_GUIDE.md](USER_GUIDE.md) | How shop staff use the system, by task |

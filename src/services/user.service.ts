@@ -5,9 +5,11 @@ import type { ServiceContext } from "@/lib/context";
 import { BusinessRuleError, ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors";
 import { OWNER_ROLE_KEY, requirePermission, type PermissionSubject } from "@/lib/permissions";
 import { consumeRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
+import { logger } from "@/lib/logger";
 import { supabaseAuthAdmin, type AuthAdminGateway } from "@/lib/auth/auth-admin";
 import type { CreateUserInput, UpdateUserInput, UserListQuery } from "@/lib/validations/users";
 import { diffChanges, recordAudit } from "./audit.service";
+import { assertCanAssignRole } from "./role.service";
 
 /**
  * User management (owner). Business rules (docs/BUSINESS_RULES.md USR-01, USR-02):
@@ -99,6 +101,7 @@ export async function createUser(
 
   const role = await getRoleOrThrow(prisma, input.roleId);
   if (role.key === OWNER_ROLE_KEY) assertOwnerActor(ctx, "create another owner");
+  await assertCanAssignRole(ctx, role.id);
   if (await prisma.userProfile.findUnique({ where: { email: input.email } })) {
     throw new ConflictError("A user with this email already exists.");
   }
@@ -130,7 +133,7 @@ export async function createUser(
     });
   } catch (error) {
     await authAdmin.deleteUser(id).catch((cleanupError) =>
-      console.error(`[users] ${ctx.requestId} failed to remove orphan auth user ${id}`, cleanupError),
+      logger.error("users.orphan_auth_user_not_removed", { requestId: ctx.requestId, authUserId: id, error: cleanupError }),
     );
     throw error;
   }
@@ -143,6 +146,7 @@ export async function updateUser(
   authAdmin: AuthAdminGateway = supabaseAuthAdmin,
 ): Promise<UserRow> {
   requirePermission(ctx.user, "users.manage");
+  await consumeRateLimit(`user-admin:${ctx.user.id}`, RATE_LIMITS.userAdmin);
 
   const before = await prisma.userProfile.findUnique({ where: { id }, include: { role: true } });
   if (!before) throw new NotFoundError("User");
@@ -156,6 +160,9 @@ export async function updateUser(
   if (roleChanged && id === ctx.user.id) {
     throw new BusinessRuleError("OWN_ROLE", "You cannot change your own role.");
   }
+  // Managing someone whose role has more rights than you, or handing out such a role, is for owners.
+  if (id !== ctx.user.id) await assertCanAssignRole(ctx, before.roleId);
+  if (roleChanged) await assertCanAssignRole(ctx, newRole.id);
 
   const emailChanged = input.email !== before.email;
   if (emailChanged) {
@@ -197,12 +204,14 @@ export async function setUserActive(
   authAdmin: AuthAdminGateway = supabaseAuthAdmin,
 ): Promise<UserRow> {
   requirePermission(ctx.user, "users.manage");
+  await consumeRateLimit(`user-admin:${ctx.user.id}`, RATE_LIMITS.userAdmin);
   if (id === ctx.user.id && !isActive) {
     throw new BusinessRuleError("SELF_DEACTIVATE", "You cannot deactivate your own account.");
   }
   const target = await prisma.userProfile.findUnique({ where: { id }, include: { role: true } });
   if (!target) throw new NotFoundError("User");
   if (target.role.key === OWNER_ROLE_KEY) assertOwnerActor(ctx, "activate or deactivate an owner");
+  await assertCanAssignRole(ctx, target.roleId);
   if (target.isActive === isActive) return getUser(ctx.user, id);
 
   // Re-activating: lift the login ban first, so a failure leaves the user consistently inactive.
@@ -223,7 +232,7 @@ export async function setUserActive(
     // The DB flag already blocks every request (getCurrentUser checks it). The ban also stops
     // token refresh at Supabase. If it fails, log it: access is still denied.
     await authAdmin.setBanned(id, true).catch((error) =>
-      console.error(`[users] ${ctx.requestId} could not ban auth user ${id}; DB flag still blocks access`, error),
+      logger.warn("users.auth_ban_failed", { requestId: ctx.requestId, userId: id, note: "the database flag still blocks access", error }),
     );
   }
   return updated;
@@ -240,6 +249,8 @@ export async function setUserPassword(
   const target = await prisma.userProfile.findUnique({ where: { id }, include: { role: true } });
   if (!target) throw new NotFoundError("User");
   if (target.role.key === OWNER_ROLE_KEY && id !== ctx.user.id) assertOwnerActor(ctx, "reset an owner's password");
+  // Setting the password of someone with more rights would be a way to sign in as them.
+  if (id !== ctx.user.id) await assertCanAssignRole(ctx, target.roleId);
 
   await authAdmin.setPassword(id, password);
   await recordAudit(prisma, ctx, { action: "user.password_set", entityType: "UserProfile", entityId: id });

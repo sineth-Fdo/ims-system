@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma, type Db } from "@/lib/prisma";
+import { logger } from "@/lib/logger";
 import { Prisma } from "@/generated/prisma/client";
 import { AppError, NotFoundError } from "@/lib/errors";
 import { can, requirePermission, type PermissionSubject } from "@/lib/permissions";
@@ -469,7 +470,7 @@ export async function checkStockLedger(user: PermissionSubject) {
   });
   const names = new Map(products.map((p) => [p.id, `${p.sku} ${p.name}`]));
   const showCost = can(user, "products.view_cost");
-  console.error("[inventory] stock ledger mismatch", mismatches);
+  logger.error("inventory.ledger_mismatch", { count: mismatches.length, mismatches: mismatches.slice(0, 20) });
   return {
     ok: false as const,
     mismatches: mismatches.map((m) => ({

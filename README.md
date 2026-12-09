@@ -3,7 +3,7 @@
 Stock, purchasing, point of sale and customer credit for a vehicle spare parts shop.
 Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Prisma 7 · Supabase (Postgres, Auth, Storage).
 
-**Status:** Phases 1 (Foundation), 2 (Master data), 3 (Inventory foundation), 4 (Purchases), 5 (Sales & POS), 6 (Customer credit) and 7 (Dashboard & reports) are complete. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+**Status:** all eight planned phases are complete: foundation, master data, inventory, purchases, sales & POS, customer credit, dashboard & reports, and hardening & production readiness. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
 | Document | What's in it |
 |---|---|
@@ -12,6 +12,9 @@ Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Prisma 7 · Supabase 
 | [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | Tables, constraints, concurrency, costing |
 | [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) | Testable business rules and the default role permissions |
 | [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Phases, progress, risks |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Going live on Vercel + Supabase, environment variables, releasing updates |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Monitoring, logs, backups and restore, incidents |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Guide for shop staff |
 
 ## Local development
 
@@ -78,22 +81,25 @@ clean-up job (`/api/cron/file-cleanup`, scheduled in `vercel.json`). Without it 
 
 `DATABASE_POOL_MAX` (optional): connections per server instance. Defaults to 2 on Vercel and 5 locally.
 
-`AUDIT_LOG_ENABLED`: set it to `"false"` to stop writing audit rows (development only, to save
-database space). Any other value, or leaving it unset, keeps audit logging on. The audit log page
-shows a warning while it is off. Integration tests always run with it on.
+`AUDIT_LOG_ENABLED`: `"true"` (the `.env.example` value) or unset keeps the audit trail on. Only
+exactly `"false"` turns it off, and only for local development; the audit log page then shows a
+warning. Integration tests always run with it on.
 
-## Deployment (summary)
+`LOG_LEVEL` (optional): `debug`, `info` (default), `warn` or `error`. Server logs are one JSON
+object per line (`src/lib/logger.ts`).
 
-Full runbook arrives in Phase 8. The essentials:
+`CSP_REPORT_ONLY` (optional): `"true"` sends the Content-Security-Policy as report-only, to trial
+a policy change without blocking anything.
 
-1. **Supabase project**
-   - Auth → disable public sign-ups and set the Site URL to the app URL.
-   - Paste `supabase/templates/recovery.html` into Auth → Email Templates → Reset Password.
-   - Use a Postgres 15+ database.
-2. **Vercel environment variables**
-   - `DATABASE_URL`: the **transaction pooler** URL (port 6543). The app logs a warning at start-up if a Supabase URL on another port is used.
-   - `DIRECT_URL` is not needed on Vercel: only migrations use it, and they run from your machine.
-   - The Supabase URL and keys, and `NEXT_PUBLIC_APP_URL`.
-   - `CRON_SECRET` for the daily clean-up job (Vercel's Hobby plan allows daily cron jobs).
-   - Do **not** set `AUDIT_LOG_ENABLED=false` in production. Leave it unset or `"true"`.
-3. **Migrations** run as a deliberate step, not on every build: `npm run db:deploy`, then `npm run db:seed` (first deploy only creates the owner).
+The full table, with production values, is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#4-vercel-project).
+
+## Deployment and operations
+
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): Supabase and Vercel setup, environment variables,
+  migrations and the first owner, the go-live checklist, and how to release updates.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): uptime check (`/api/health`), structured logs and
+  request ids, backups and restore (with a drill), incident playbooks, maintenance.
+
+In short: migrations run as a deliberate step from your machine (`npm run db:deploy` with the
+production `DIRECT_URL`), never during the Vercel build; `DATABASE_URL` on Vercel is the
+transaction pooler (port 6543); `AUDIT_LOG_ENABLED` is never `"false"` in production.

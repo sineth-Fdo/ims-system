@@ -46,6 +46,6 @@ function withCookies(target: NextResponse, source: NextResponse) {
 }
 
 export const config = {
-  // Everything except static assets and image optimization.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
+  // Everything except static assets, image optimization and the uptime check (no session needed).
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/health$|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
 };

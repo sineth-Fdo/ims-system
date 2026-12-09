@@ -117,6 +117,12 @@ Each rule has an ID so tests can reference it (e.g. `it('STK-03: ...')`). Rules 
 | USR-02 | Inactive users are rejected on every request, even with a still-valid token. |
 | USR-03 | These are audit-logged: login, logout, user and role/permission changes, product create/update/archive, price changes, purchases (receive/cancel), sales (complete/void), adjustments, payments (record/void), returns, settings changes. |
 | USR-04 | Nobody, including the owner, can edit or delete audit logs through the application. This is enforced by a DB trigger. |
+| USR-05 | Audit logging is on in production. Only `AUDIT_LOG_ENABLED="false"` (development only) turns it off; a missing or misspelled value keeps it on. *(Phase 8)* |
+| USR-06 | Rate limits (per user unless noted): sign-in 10 per 5 min per IP and per email; reset emails 5 per 15 min per IP and per email; own password change 5 per 15 min; user and role administration 30 per 5 min; and at most 600 changes of any kind per 5 min. A limited request answers 429 with the seconds to wait and changes nothing. *(Phase 8)* |
+| USR-07 | The shop can create its own roles with any set of permissions (often copied from an existing role), rename them and delete them while no user, active or deactivated, holds them. Built-in roles can't be renamed or deleted; their permissions can be changed, except the owner role, which always has everything. Names are unique ignoring case and spacing; at most 50 roles. Every change is audited (`role.created`, `role.updated`, `role.deleted`, `role.permissions_changed`). |
+| USR-08 | A role must also hold what its permissions need (e.g. voiding sales needs viewing sales; receiving purchases needs viewing purchases, suppliers and products). The list is `PERMISSION_REQUIRES` in `src/lib/permissions/keys.ts`; saving a role without them is refused. |
+| USR-09 | Nobody can change the permissions of the role they hold. Someone who is not an owner can only grant or remove permissions they have themselves. |
+| USR-10 | Someone who is not an owner can only give users a role whose permissions they have themselves, and can't edit, deactivate or set the password of a user whose role has more rights than theirs. |
 
 ## Default role permissions
 

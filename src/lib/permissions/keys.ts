@@ -60,3 +60,59 @@ export const ALL_PERMISSION_KEYS = Object.keys(PERMISSIONS) as PermissionKey[];
 export function isPermissionKey(value: string): value is PermissionKey {
   return Object.prototype.hasOwnProperty.call(PERMISSIONS, value);
 }
+
+/**
+ * Permissions that only make sense together with others: you can't void a sale you can't see,
+ * or receive a purchase without seeing suppliers and products. A role that has a permission
+ * must also have everything it requires (checked on the server when roles are saved; the role
+ * editor ticks the requirements for you). The built-in roles satisfy these by construction.
+ */
+export const PERMISSION_REQUIRES: Partial<Record<PermissionKey, readonly PermissionKey[]>> = {
+  "users.manage": ["users.view"],
+  "roles.manage": ["users.view"],
+  "settings.manage": ["settings.view"],
+  "products.manage": ["products.view"],
+  "products.view_cost": ["products.view"],
+  "suppliers.manage": ["suppliers.view"],
+  "customers.manage": ["customers.view"],
+  "inventory.adjust": ["inventory.view", "products.view"],
+  "purchases.manage": ["purchases.view", "suppliers.view", "products.view"],
+  "supplier_payments.manage": ["purchases.view", "suppliers.view"],
+  "returns.purchases": ["purchases.view"],
+  "sales.create": ["sales.view", "products.view"],
+  "sales.discount_override": ["sales.create"],
+  "sales.void": ["sales.view"],
+  "returns.sales": ["sales.view"],
+  "customer_payments.manage": ["customers.view"],
+  "customer_payments.void": ["customer_payments.manage"],
+  "credit.override": ["sales.create", "customers.view"],
+  "credit.adjust": ["customers.view"],
+};
+
+/** Everything `key` needs, directly or through other requirements. */
+export function requirementsOf(key: PermissionKey): PermissionKey[] {
+  const out = new Set<PermissionKey>();
+  const visit = (k: PermissionKey) => {
+    for (const r of PERMISSION_REQUIRES[k] ?? []) {
+      if (!out.has(r)) {
+        out.add(r);
+        visit(r);
+      }
+    }
+  };
+  visit(key);
+  return [...out];
+}
+
+/** Permissions that need `key` (directly or indirectly): unticking `key` must untick these too. */
+export function dependentsOf(key: PermissionKey): PermissionKey[] {
+  return ALL_PERMISSION_KEYS.filter((k) => k !== key && requirementsOf(k).includes(key));
+}
+
+/** For each permission in the set whose requirements are missing, the missing ones. */
+export function missingRequirements(keys: Iterable<string>): { permission: PermissionKey; missing: PermissionKey[] }[] {
+  const set = new Set(keys);
+  return ALL_PERMISSION_KEYS.filter((k) => set.has(k))
+    .map((permission) => ({ permission, missing: requirementsOf(permission).filter((r) => !set.has(r)) }))
+    .filter((x) => x.missing.length > 0);
+}
