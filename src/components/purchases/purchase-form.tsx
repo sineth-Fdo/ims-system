@@ -12,7 +12,7 @@ import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { MoneyField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { DateField, MoneyField, SelectField, TextField, TextareaField } from "@/components/forms/fields";
 import { MoneyInput } from "@/components/forms/money-input";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { ProductPicker } from "@/components/inventory/product-picker";
@@ -171,18 +171,20 @@ export function PurchaseForm({
               description={supplier?.paymentTermsDays != null ? `Pays in ${supplier.paymentTermsDays} days` : undefined}
             />
             <TextField control={form.control} name="supplierInvoiceNumber" label="Supplier invoice number (optional)" placeholder="e.g. INV-20431" />
-            <TextField
+            <DateField
               control={form.control}
               name="supplierInvoiceDate"
               label="Invoice date (optional)"
-              placeholder="YYYY-MM-DD"
+              clearable
+              placeholder="Pick the supplier's invoice date"
               description="Payment terms count from this date (else from the day received)."
             />
-            <TextField
+            <DateField
               control={form.control}
               name="dueDate"
               label="Due date (optional)"
-              placeholder="YYYY-MM-DD"
+              clearable
+              placeholder="Use the supplier's payment terms"
               description="Leave blank to use the supplier's payment terms."
             />
             <div className="md:col-span-2">

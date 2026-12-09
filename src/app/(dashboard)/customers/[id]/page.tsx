@@ -6,7 +6,6 @@ import { BanknoteIcon, PrinterIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PaymentStatusBadge } from "@/components/purchases/status-badges";
@@ -20,6 +19,7 @@ import { AccessDenied, EmptyState } from "@/components/shared/states";
 import { DetailList } from "@/components/shared/detail-list";
 import { ActiveBadge } from "@/components/shared/status-badge";
 import { EditCustomerButton } from "@/components/parties/party-dialogs";
+import { DatePickerInput } from "@/components/forms/date-picker";
 import { requirePageUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { NotFoundError } from "@/lib/errors";
@@ -218,14 +218,14 @@ export default async function CustomerPage({ params, searchParams }: PageProps<"
 
           <Form action={`/customers/${customer.id}`} scroll={false} className="flex flex-wrap items-end gap-2" aria-label="Statement period">
             <input type="hidden" name="tab" value="account" />
-            <label className="grid gap-1 text-sm">
-              From
-              <Input type="date" name="from" defaultValue={statement.from} max={today} className="w-auto" />
-            </label>
-            <label className="grid gap-1 text-sm">
-              To
-              <Input type="date" name="to" defaultValue={statement.to} max={today} className="w-auto" />
-            </label>
+            <div className="grid gap-1 text-sm">
+              <span>From</span>
+              <DatePickerInput name="from" aria-label="Statement from" className="w-40" today={today} defaultValue={statement.from} max={today} />
+            </div>
+            <div className="grid gap-1 text-sm">
+              <span>To</span>
+              <DatePickerInput name="to" aria-label="Statement to" className="w-40" today={today} defaultValue={statement.to} max={today} />
+            </div>
             <PendingSubmitButton variant="outline">Show</PendingSubmitButton>
           </Form>
           {statement.entries.length === 0 && dec(statement.openingBalance).isZero() ? (

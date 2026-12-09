@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayRange, localYear, monthRange, zonedMidnight } from "@/lib/dates";
+import { dateOnlyToLocal, dayRange, localToDateOnly, localYear, monthRange, zonedMidnight } from "@/lib/dates";
 
 // Asia/Colombo is UTC+05:30 (no daylight saving).
 describe("business periods in the shop timezone", () => {
@@ -25,5 +25,31 @@ describe("business periods in the shop timezone", () => {
     // London switches to BST on 2026-03-29; midnight that day is still GMT.
     expect(zonedMidnight(2026, 3, 29, "Europe/London").toISOString()).toBe("2026-03-29T00:00:00.000Z");
     expect(zonedMidnight(2026, 3, 30, "Europe/London").toISOString()).toBe("2026-03-29T23:00:00.000Z");
+  });
+});
+
+describe("date picker days", () => {
+  it("round-trips a calendar day in any browser timezone", () => {
+    const original = process.env.TZ;
+    try {
+      for (const tz of ["Asia/Colombo", "UTC", "America/Los_Angeles", "Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+        process.env.TZ = tz;
+        for (const day of ["2026-01-01", "2026-03-29", "2026-10-25", "2026-12-31", "2028-02-29"]) {
+          const local = dateOnlyToLocal(day)!;
+          expect(local.getDate()).toBe(Number(day.slice(8)));
+          expect(localToDateOnly(local)).toBe(day);
+        }
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
+
+  it("gives nothing for an empty or impossible day", () => {
+    expect(dateOnlyToLocal("")).toBeUndefined();
+    expect(dateOnlyToLocal(null)).toBeUndefined();
+    expect(dateOnlyToLocal("2026-02-30")).toBeUndefined();
+    expect(dateOnlyToLocal("12/08/2026")).toBeUndefined();
   });
 });

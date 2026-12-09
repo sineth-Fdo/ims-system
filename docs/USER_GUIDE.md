@@ -19,11 +19,20 @@ doesn't include it; ask the owner.
 by clicking a column title, and page controls under the table (choose how many rows per page).
 A thin bar at the top of the screen means a page is loading.
 
+**Dates.** Every date (payment dates, invoice and due dates, report and list periods) is picked
+from a calendar: click the date box, choose the month and year from the menus at the top, and
+click the day. **Today** picks today; **Clear** (or the ✕ in the box) empties an optional date.
+Days that aren't allowed (a payment date in the future, a due date before the invoice date) are
+greyed out.
+
 ## 2. Selling at the till (Point of sale)
 
-The till shows the products as cards with their photo, price and stock on the left; the sale
-itself (lines, customer, totals, payment) stays on the right while you browse. On a smaller
-screen the sale is under the products: the **View sale** bar at the bottom jumps to it.
+The till shows the products as cards with their photo, price and stock. The sale itself opens
+in a panel on the right from the **Cart** button (top right, next to **Sales history**). The
+button shows how many products are on the sale and the total; when you scroll down, a round cart
+button stays in the bottom corner. The panel has four numbered parts (**1 Items**,
+**2 Customer**, **3 Discount & totals**, **4 Payment**), with the total and **Complete sale**
+always at the bottom. **Esc** or **F2** closes it.
 
 1. **Find the product** and press **Add** on its card (pressing again adds one more):
    - **Search** (**F2**): part of the name, the SKU, the part number, the brand or the vehicle,
@@ -37,20 +46,22 @@ screen the sale is under the products: the **View sale** bar at the bottom jumps
    - Each card shows the stock left (amber when low), and how many are already on the sale. **Add**
      is greyed out when the product is out of stock, has no price, or all its stock is already on
      the sale. More cards load as you scroll (or press **Show more**).
-2. Change the **quantity** on the sale if needed. Each line shows the stock left. A line that can't
-   be sold (no stock, no price, inactive) is marked: remove it.
+2. Open the **Cart** and change the **quantity** if needed. Each line shows the stock left. A line
+   that can't be sold (no stock, no price, inactive) is marked: remove it. With the cart open you
+   can still scan: the code box at the top of **Items** adds the product.
 3. **Discount** (optional) on a line or on the whole bill. Up to the shop's limit (10% unless the
    owner changed it) anyone can give; more needs a manager.
-4. **Customer** (**F4**): leave empty for a walk-in sale, or choose a registered customer.
+4. **Customer** (**F4** opens the cart here): leave empty for a walk-in sale, or choose a registered customer.
    For a walk-in you may type a name and phone for the receipt.
-5. **Payment** (**F8**): pick the method and amount. For cash, type what the customer handed over
+5. **Payment** (**F8** opens the cart at "Cash received"): pick the method and amount. For cash, type what the customer handed over
    and the till shows the **change**. Up to 5 payments can be combined (e.g. part cash, part card);
    together they must equal the total.
 6. **On account (credit)**: only for a registered customer with a credit limit. Tick
    **"Put on the customer's account"** to put the unpaid rest on their account. The till shows
    their available credit and whether they have overdue bills; the sale is refused if it goes over
    the limit or they are overdue, unless a manager overrides with a reason.
-7. **Complete** with **F9** (or Ctrl+Enter). Print the receipt (80 mm) or the A4 invoice. Press
+7. **Complete** with **F9** (or Ctrl+Enter). The first press opens the cart so you see the total
+   and payment; press it again to complete. Print the receipt (80 mm) or the A4 invoice. Press
    **Enter** for the next sale.
 
 Good to know:

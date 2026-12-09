@@ -119,6 +119,22 @@ export function formatDateOnly(value: Date | string): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "medium" }).format(parseDateOnly(toDateOnly(value)));
 }
 
+/**
+ * "2026-12-08" → a Date at local midnight of that day, for a calendar widget (undefined when not a
+ * date). Only the local getters are used to go back (`localToDateOnly`), so the browser's timezone
+ * can never move the day.
+ */
+export function dateOnlyToLocal(value: string | undefined | null): Date | undefined {
+  if (!value || !isDateOnly(value)) return undefined;
+  const [y, m, d] = value.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** The day a calendar widget gave back (a local Date) → "2026-12-08". */
+export function localToDateOnly(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 /** The shop's today, the Monday that started this week and the 1st of this month (YYYY-MM-DD). */
 export function shopPeriods(timeZone = DEFAULT_TIMEZONE, at: Date = new Date()) {
   const today = localDateString(at, timeZone);

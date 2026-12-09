@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MoneyInput } from "./money-input";
+import { DatePicker } from "./date-picker";
 
 /**
  * Form fields bound to react-hook-form. Each one renders label, control, help text and
@@ -59,6 +60,47 @@ export function TextField<T extends FieldValues>({
             onChange={(e) =>
               field.onChange(type === "number" ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value)
             }
+          />
+          {description && <FieldDescription>{description}</FieldDescription>}
+          <FieldError errors={[fieldState.error]} />
+        </Field>
+      )}
+    />
+  );
+}
+
+/** A calendar day (YYYY-MM-DD) chosen from a calendar. `clearable` for optional dates. */
+export function DateField<T extends FieldValues>({
+  control,
+  name,
+  label,
+  description,
+  disabled,
+  min,
+  max,
+  today,
+  clearable,
+  placeholder,
+}: BaseProps<T> & { min?: string; max?: string; today?: string; clearable?: boolean; placeholder?: string }) {
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field, fieldState }) => (
+        <Field data-invalid={fieldState.invalid || undefined}>
+          <FieldLabel htmlFor={name}>{label}</FieldLabel>
+          <DatePicker
+            id={name}
+            value={field.value ?? ""}
+            onChange={field.onChange}
+            onBlur={field.onBlur}
+            min={min}
+            max={max}
+            today={today}
+            clearable={clearable}
+            placeholder={placeholder}
+            disabled={disabled}
+            aria-invalid={fieldState.invalid}
           />
           {description && <FieldDescription>{description}</FieldDescription>}
           <FieldError errors={[fieldState.error]} />

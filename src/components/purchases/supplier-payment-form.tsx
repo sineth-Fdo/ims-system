@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { MoneyField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { DateField, MoneyField, SelectField, TextField, TextareaField } from "@/components/forms/fields";
 import { MoneyInput } from "@/components/forms/money-input";
 import { useApiForm } from "@/components/forms/use-api-form";
 import { api, ApiError, errorMessage } from "@/lib/api/client";
@@ -159,7 +159,7 @@ export function SupplierPaymentForm({
               description={totalDue !== null ? `${formatAmount(totalDue)} owed in total` : undefined}
             />
             <SelectField control={form.control} name="paymentMethodId" label="Paid by" options={paymentMethods.map((m) => ({ value: m.id, label: m.name }))} />
-            <TextField control={form.control} name="paidOn" label="Date paid" placeholder="YYYY-MM-DD" />
+            <DateField control={form.control} name="paidOn" label="Date paid" today={today} max={today} />
             <TextField control={form.control} name="reference" label="Reference (optional)" placeholder="Cheque or transfer number" />
             <div className="md:col-span-2">
               <TextareaField control={form.control} name="notes" label="Notes (optional)" rows={2} />

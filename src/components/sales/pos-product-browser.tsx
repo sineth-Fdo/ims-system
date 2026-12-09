@@ -27,8 +27,8 @@ import type { PosCatalogPage, SaleLookupRow } from "@/services/sale.service";
  * and stock; the sort defaults to best sellers, so the common parts are on the first screen.
  *
  * Kept light for a machine that runs all day:
- *   * pages of 24 load as the grid scrolls (wide screens; "Show more" elsewhere), one query each,
- *     total included; earlier results stay visible, dimmed, while new ones load, so the grid
+ *   * pages of 24 load as the grid scrolls ("Show more" as a fallback), one query each, total
+ *     included; earlier results stay visible, dimmed, while new ones load, so the grid
  *     never flashes empty;
  *   * answers are cached for a minute per search, so going back to a previous filter is instant;
  *     nothing cached before a completed sale is reused (stock changed);
@@ -213,13 +213,11 @@ export function PosProductBrowser({
     }
   }, [current, loadingMore, hasMore, term, filters, refreshKey]);
 
-  // Load the next page shortly before the end of the grid comes into view. Only on wide screens:
-  // narrower ones have the sale under the grid, which an endless grid would push out of reach.
+  // Load the next page shortly before the end of the grid comes into view.
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el || !hasMore) return;
-    const wide = window.matchMedia("(min-width: 80rem)");
-    const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && wide.matches && void loadMore(), { rootMargin: "600px 0px" });
+    const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && void loadMore(), { rootMargin: "600px 0px" });
     observer.observe(el);
     return () => observer.disconnect();
   }, [hasMore, loadMore]);

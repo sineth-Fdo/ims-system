@@ -1,10 +1,10 @@
 "use client";
 
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { SearchInput } from "@/components/data-table/toolbar";
 import { useUrlParams } from "@/components/data-table/url-state";
+import { DatePicker } from "@/components/forms/date-picker";
 import { GROUPING_LABELS, GROUPINGS, matchPreset, PERIOD_PRESETS, presetPeriod, type PeriodPreset } from "@/lib/reports/period";
 import { SLOW_MOVING_DAYS, STOCK_LOCATION_FILTERS, type ReportFilter } from "@/lib/reports/catalog";
 
@@ -57,9 +57,9 @@ export function ReportFilters({
             </SelectContent>
           </Select>
           <div className="flex items-center gap-2">
-            <Input type="date" aria-label="From" className="w-auto" value={from} max={to} onChange={(e) => e.target.value && setParams({ from: e.target.value })} />
+            <DatePicker aria-label="From" className="w-40" today={today} value={from} max={to} onChange={(v) => v && setParams({ from: v })} />
             <span className="text-sm text-muted-foreground">to</span>
-            <Input type="date" aria-label="To" className="w-auto" value={to} min={from} onChange={(e) => e.target.value && setParams({ to: e.target.value })} />
+            <DatePicker aria-label="To" className="w-40" today={today} value={to} min={from} onChange={(v) => v && setParams({ to: v })} />
           </div>
         </>
       )}
@@ -80,13 +80,13 @@ export function ReportFilters({
       {filters.includes("asOf") && (
         <label className="flex items-center gap-2 text-sm">
           <span className="text-muted-foreground">As of</span>
-          <Input
-            type="date"
+          <DatePicker
             aria-label="As of"
-            className="w-auto"
+            className="w-40"
+            today={today}
             value={searchParams.get("asOf") ?? today}
             max={today}
-            onChange={(e) => setParams({ asOf: e.target.value && e.target.value < today ? e.target.value : null })}
+            onChange={(v) => setParams({ asOf: v && v < today ? v : null })}
           />
         </label>
       )}

@@ -5,6 +5,7 @@ import { SearchIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { DatePicker } from "@/components/forms/date-picker";
 import { useUrlParams } from "./url-state";
 
 /** Debounced search box bound to ?q= */
@@ -119,9 +120,9 @@ export function DateRangeFilter({ today, weekStart, monthStart }: { today: strin
           {activePreset === "custom" && <SelectItem value="custom">Custom</SelectItem>}
         </SelectContent>
       </Select>
-      <Input type="date" aria-label="From" className="w-auto" value={from} max={to || undefined} onChange={(e) => setParams({ from: e.target.value || null })} />
+      <DatePicker aria-label="From" placeholder="From" className="w-40" clearable today={today} value={from} max={to || today} onChange={(v) => setParams({ from: v || null })} />
       <span className="text-sm text-muted-foreground">to</span>
-      <Input type="date" aria-label="To" className="w-auto" value={to} min={from || undefined} onChange={(e) => setParams({ to: e.target.value || null })} />
+      <DatePicker aria-label="To" placeholder="To" className="w-40" clearable today={today} value={to} min={from || undefined} max={today} onChange={(v) => setParams({ to: v || null })} />
     </div>
   );
 }
